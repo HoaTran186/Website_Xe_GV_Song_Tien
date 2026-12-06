@@ -22,7 +22,7 @@ export default function App() {
       : 'user';
 
   const [portal, setPortal] = useState(initialPortal);
-  const [activeTab, setActiveTab] = useState('allocations');
+  const [activeTab, setActiveTab] = useState('search');
 
   const [groups, setGroups] = useState([]);
   const [teachers, setTeachers] = useState([]);
@@ -103,6 +103,7 @@ export default function App() {
     localStorage.removeItem('auth_token');
     setCurrentUser(null);
     setPortal('user');
+    setActiveTab('search');
     window.history.pushState({}, '', '/');
   };
 
@@ -130,6 +131,7 @@ export default function App() {
       <LoginPage
         onLoginSuccess={(user) => {
           setCurrentUser(user);
+          setActiveTab('search');
         }}
       />
     );

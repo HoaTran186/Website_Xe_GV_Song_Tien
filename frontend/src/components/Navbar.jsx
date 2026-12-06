@@ -26,16 +26,16 @@ export default function Navbar({
 
   const userTabs = [
     {
-      id: 'allocations',
-      label: '1. Lên Khóa & Định Mức (3T/6T)',
-      shortLabel: '1. Lên Khóa & Định Mức',
-      icon: CalendarCheck,
+      id: 'search',
+      label: '1. Tra Cứu Biển Số Xe',
+      shortLabel: '1. Tra Cứu Biển Số Xe',
+      icon: Car,
     },
     {
-      id: 'search',
-      label: '2. Tra Cứu Biển Số Xe',
-      shortLabel: '2. Tra Cứu Biển Số Xe',
-      icon: Car,
+      id: 'allocations',
+      label: '2. Lên Khóa & Định Mức (3T/6T)',
+      shortLabel: '2. Lên Khóa & Định Mức',
+      icon: CalendarCheck,
     },
     {
       id: 'teachers',
@@ -91,7 +91,7 @@ export default function Navbar({
   };
 
   const currentTabObj = userTabs.find((t) => t.id === activeTab) || userTabs[0];
-  const CurrentTabIcon = currentTabObj?.icon || CalendarCheck;
+  const CurrentTabIcon = currentTabObj?.icon || Car;
 
   return (
     <>

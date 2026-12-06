@@ -544,7 +544,7 @@ export default function AdminDataManagerTab({
               className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 shadow transition cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
-              ← Về Trang Chính (Lên Khóa)
+              ← Về Trang Chính
             </button>
           )}
           <button
