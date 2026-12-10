@@ -259,6 +259,40 @@ export default function AdminDataManagerTab({
     }
   };
 
+  const handleToggleUserActive = async (user) => {
+    const nextActive = !user.is_active;
+    const actionLabel = nextActive ? 'mở khóa' : 'tạm khóa (đăng xuất ngay mọi thiết bị)';
+    if (!window.confirm(`Bạn muốn ${actionLabel} tài khoản "${user.username}"?`)) return;
+    try {
+      await api.updateUser(user.id, { is_active: nextActive });
+      notify(
+        nextActive
+          ? `Đã mở khóa tài khoản "${user.username}".`
+          : `Đã khóa tài khoản "${user.username}" và thu hồi mọi phiên đăng nhập.`
+      );
+      loadUsers();
+    } catch (err) {
+      setErrorMsg(err.message);
+    }
+  };
+
+  const handleRevokeUserSessions = async (user) => {
+    if (
+      !window.confirm(
+        `Đăng xuất bắt buộc tất cả thiết bị đang sử dụng tài khoản "${user.username}"?`
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await api.revokeUserSessions(user.id);
+      notify(res.message || `Đã thu hồi phiên đăng nhập của "${user.username}".`);
+      loadUsers();
+    } catch (err) {
+      setErrorMsg(err.message);
+    }
+  };
+
   const notify = (msg) => {
     setErrorMsg(null);
     setStatusMsg(msg);
@@ -640,14 +674,15 @@ export default function AdminDataManagerTab({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {userForm.id ? 'Mật Khẩu Mới (để trống nếu giữ nguyên)' : 'Mật Khẩu *'}
+                  {userForm.id ? 'Mật Khẩu Mới (trống nếu giữ nguyên)' : 'Mật Khẩu (≥ 8 ký tự, chữ & số) *'}
                 </label>
                 <input
                   type="password"
                   required={!userForm.id}
+                  minLength={userForm.id ? undefined : 8}
                   value={userForm.password}
                   onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
-                  placeholder={userForm.id ? 'Để trống nếu giữ nguyên' : 'Nhập mật khẩu...'}
+                  placeholder={userForm.id ? 'Để trống nếu giữ nguyên' : 'Ít nhất 8 ký tự (chữ + số)...'}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
                 />
               </div>
@@ -749,8 +784,8 @@ export default function AdminDataManagerTab({
                     <th className="p-3">Tên Đăng Nhập</th>
                     <th className="p-3">Họ Tên</th>
                     <th className="p-3">Quyền Hạn</th>
-                    <th className="p-3">Trạng Thái Truy Cập Admin</th>
-                    <th className="p-3 text-right">Sửa / Xóa</th>
+                    <th className="p-3">Trạng Thái & Phiên Đăng Nhập</th>
+                    <th className="p-3 text-right">Thao Tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -784,11 +819,20 @@ export default function AdminDataManagerTab({
                       )}
                     </td>
                     <td className="p-3">
-                      {u.role === 'admin' ? (
-                        <span className="text-emerald-700 font-bold">✓ Được vào Quản Trị & Tạo tài khoản</span>
-                      ) : (
-                        <span className="text-slate-400 font-medium italic">⛔ Bị chặn, không được vào Quản Trị</span>
-                      )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {u.is_active !== false ? (
+                          <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 font-bold rounded-full text-[11px]">
+                            ✓ Hoạt động
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 bg-red-100 text-red-800 font-bold rounded-full text-[11px]">
+                            🔒 Đã khóa
+                          </span>
+                        )}
+                        <span className="px-2 py-0.5 bg-slate-100 text-slate-700 font-semibold rounded-full text-[11px]">
+                          {u.active_sessions || 0} thiết bị online
+                        </span>
+                      </div>
                     </td>
                     <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
                       <button
@@ -805,6 +849,25 @@ export default function AdminDataManagerTab({
                       >
                         Sửa
                       </button>
+                      <button
+                        onClick={() => handleToggleUserActive(u)}
+                        className={`px-2.5 py-1 font-bold rounded cursor-pointer ${
+                          u.is_active !== false
+                            ? 'bg-amber-100 hover:bg-amber-200 text-amber-900'
+                            : 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800'
+                        }`}
+                      >
+                        {u.is_active !== false ? 'Khóa' : 'Mở khóa'}
+                      </button>
+                      {(u.active_sessions || 0) > 0 && (
+                        <button
+                          onClick={() => handleRevokeUserSessions(u)}
+                          className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded cursor-pointer"
+                          title="Đăng xuất ngay mọi thiết bị đang đăng nhập tài khoản này"
+                        >
+                          Đăng xuất TB
+                        </button>
+                      )}
                       <button
                         onClick={() => handleDeleteUser(u.id, u.username)}
                         className="px-2.5 py-1 bg-red-100 hover:bg-red-200 text-red-700 font-bold rounded cursor-pointer"

@@ -11,6 +11,7 @@ import {
   Menu,
   X,
   ChevronRight,
+  KeyRound,
 } from 'lucide-react';
 
 export default function Navbar({
@@ -21,6 +22,7 @@ export default function Navbar({
   attentionCount,
   currentUser,
   onLogout,
+  onOpenChangePassword,
 }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -285,6 +287,20 @@ export default function Navbar({
                       </button>
                     ))}
 
+                  {onOpenChangePassword && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        onOpenChangePassword();
+                      }}
+                      className="w-full px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-white border border-white/15 font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition cursor-pointer"
+                    >
+                      <KeyRound className="w-4 h-4 text-amber-300" />
+                      <span>Đổi Mật Khẩu</span>
+                    </button>
+                  )}
+
                   {onLogout && (
                     <button
                       type="button"
@@ -384,6 +400,18 @@ export default function Navbar({
                   <Lock className="w-3.5 h-3.5 text-slate-400" />
                   <span>Người Dùng</span>
                 </div>
+              )}
+
+              {/* Nút Đổi Mật Khẩu */}
+              {onOpenChangePassword && (
+                <button
+                  type="button"
+                  onClick={onOpenChangePassword}
+                  className="p-2 text-amber-200 hover:text-white hover:bg-white/15 rounded-xl border border-white/10 transition cursor-pointer"
+                  title="Đổi mật khẩu tài khoản"
+                >
+                  <KeyRound className="w-4 h-4" />
+                </button>
               )}
 
               {/* Nút Đăng Xuất */}

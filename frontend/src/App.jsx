@@ -6,6 +6,7 @@ import TeacherGroupTab from './components/TeacherGroupTab';
 import VehicleSearchTab from './components/VehicleSearchTab';
 import AdminDataManagerTab from './components/AdminDataManagerTab';
 import LoginPage from './components/LoginPage';
+import ChangePasswordModal from './components/ChangePasswordModal';
 import { api } from './api/client';
 import { ShieldAlert, ArrowLeft } from 'lucide-react';
 
@@ -13,6 +14,7 @@ export default function App() {
   // Trạng thái Người dùng đang đăng nhập
   const [currentUser, setCurrentUser] = useState(null);
   const [authChecking, setAuthChecking] = useState(true);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
 
   // Cổng giao diện: 'user' (Trang chính lên khóa & tra cứu) | 'admin' (Trang web quản trị riêng biệt)
   const initialPortal =
@@ -52,15 +54,26 @@ export default function App() {
     checkAuth();
   }, []);
 
-  // Đồng bộ với nút Back/Forward của trình duyệt
+  // Đồng bộ với nút Back/Forward của trình duyệt & tự đăng xuất khi phiên hết hạn/bị thu hồi (401)
   useEffect(() => {
     const handlePopState = () => {
       const isAdmin =
         window.location.pathname.startsWith('/admin') || window.location.hash.includes('admin');
       setPortal(isAdmin ? 'admin' : 'user');
     };
+    const handleUnauthorized = () => {
+      setCurrentUser(null);
+      setChangePasswordOpen(false);
+      setPortal('user');
+      setActiveTab('search');
+      window.history.pushState({}, '', '/');
+    };
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('auth:unauthorized', handleUnauthorized);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('auth:unauthorized', handleUnauthorized);
+    };
   }, []);
 
   const loadAllData = useCallback(async (isFirst = false) => {
@@ -149,6 +162,13 @@ export default function App() {
         attentionCount={attentionCount}
         currentUser={currentUser}
         onLogout={handleLogout}
+        onOpenChangePassword={() => setChangePasswordOpen(true)}
+      />
+
+      <ChangePasswordModal
+        isOpen={changePasswordOpen}
+        onClose={() => setChangePasswordOpen(false)}
+        currentUser={currentUser}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-2.5 sm:px-4 py-3 sm:py-6">

@@ -117,6 +117,7 @@ function runSafeMigrations(db) {
         salt TEXT NOT NULL,
         full_name TEXT NOT NULL CHECK(length(trim(full_name)) >= 2),
         role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('admin', 'user')),
+        is_active INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -124,9 +125,27 @@ function runSafeMigrations(db) {
         token TEXT PRIMARY KEY,
         user_id INTEGER NOT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        expires_at TEXT,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
   `);
+
+  // Migration an toàn cho cột bảo mật mới
+  const userCols = db.prepare("PRAGMA table_info('users')").all();
+  const userColNames = new Set(userCols.map((c) => c.name));
+  if (!userColNames.has('is_active')) {
+    db.exec('ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1;');
+  }
+
+  const sessionCols = db.prepare("PRAGMA table_info('user_sessions')").all();
+  const sessionColNames = new Set(sessionCols.map((c) => c.name));
+  if (!sessionColNames.has('expires_at')) {
+    db.exec('ALTER TABLE user_sessions ADD COLUMN expires_at TEXT;');
+  }
+  // Thu hồi toàn bộ phiên cũ không có hạn sử dụng (tránh lộ token cũ)
+  db.exec("DELETE FROM user_sessions WHERE expires_at IS NULL OR expires_at <= datetime('now');");
+  db.exec('CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at ON user_sessions(expires_at);');
 
   try {
     const { seedDefaultUsers } = require('../services/authService');

@@ -6,18 +6,28 @@ const vehicleController = require('../controllers/vehicleController');
 const adminController = require('../controllers/adminController');
 const authController = require('../controllers/authController');
 const { requireAuth, requireAdmin } = require('../middleware/authMiddleware');
+const { checkLoginRateLimit } = require('../middleware/rateLimit');
 
 const router = express.Router();
 
-// ================= 0. XÁC THỰC & ĐĂNG NHẬP =================
-router.post('/auth/login', authController.login);
-router.get('/auth/me', requireAuth, authController.getMe);
-router.post('/auth/logout', requireAuth, authController.logout);
+// ================= 0. CỔNG ĐĂNG NHẬP DUY NHẤT CÔNG KHAI (CÓ CHỐNG DÒ MẬT KHẨU) =================
+router.post('/auth/login', checkLoginRateLimit, authController.login);
+
+// ==============================================================================================
+// KHÓA CỨNG HỆ THỐNG NỘI BỘ: MỌI API BÊN DƯỚI ĐỀU BẮT BUỘC PHẢI ĐĂNG NHẬP HỢP LỆ!
+// Không ai bên ngoài có thể xem, tra cứu, thêm, sửa hay xóa bất kỳ dữ liệu nào nếu chưa đăng nhập.
+// ==============================================================================================
+router.use(requireAuth);
+
+router.get('/auth/me', authController.getMe);
+router.post('/auth/logout', authController.logout);
+router.post('/auth/change-password', authController.changeMyPassword);
 
 // ================= 1. QUẢN TRỊ TÀI KHOẢN (CHỈ ADMIN) =================
 router.get('/admin/users', requireAdmin, authController.listUsers);
 router.post('/admin/users', requireAdmin, authController.createUser);
 router.put('/admin/users/:id', requireAdmin, authController.updateUser);
+router.post('/admin/users/:id/revoke-sessions', requireAdmin, authController.revokeUserSessions);
 router.delete('/admin/users/:id', requireAdmin, authController.deleteUser);
 
 // ================= 2. CÔNG CỤ ADMIN QUẢN TRỊ DỮ LIỆU (CHỈ ADMIN) =================
@@ -26,7 +36,7 @@ router.post('/admin/reset-seed', requireAdmin, adminController.resetSeedData);
 router.post('/admin/bulk-import', requireAdmin, adminController.bulkImportTeachersAndGroups);
 router.post('/admin/import-table', requireAdmin, adminController.importByTable);
 
-// ================= 3. NGHIỆP VỤ HỆ THỐNG =================
+// ================= 3. NGHIỆP VỤ HỆ THỐNG (ĐÃ ĐƯỢC BẢO VỆ BỞI requireAuth) =================
 // 3.1. Nhóm giáo viên & Danh sách cần chú ý (bỏ qua 3 khóa khai giảng)
 router.get('/groups', groupController.listGroups);
 router.post('/groups', groupController.createGroup);

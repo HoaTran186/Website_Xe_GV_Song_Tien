@@ -53,11 +53,16 @@ export default function LoginPage({ onLoginSuccess }) {
 
         {/* Khung Đăng Nhập */}
         <div className="bg-white rounded-2xl shadow-2xl border border-slate-200/80 p-6 sm:p-8">
-          <div className="flex items-center gap-2 mb-6 pb-3 border-b border-slate-100">
-            <ShieldCheck className="w-5 h-5 text-blue-700" />
-            <h2 className="text-base font-bold text-slate-900">
-              Đăng Nhập Vào Hệ Thống
-            </h2>
+          <div className="flex items-center justify-between gap-2 mb-5 pb-3 border-b border-slate-100">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-blue-700" />
+              <h2 className="text-base font-bold text-slate-900">
+                Đăng Nhập Nội Bộ
+              </h2>
+            </div>
+            <span className="px-2 py-0.5 bg-blue-50 text-blue-800 border border-blue-200 rounded-full text-[10px] font-bold uppercase tracking-wide">
+              Nội Bộ
+            </span>
           </div>
 
           {errorMsg && (
@@ -77,9 +82,10 @@ export default function LoginPage({ onLoginSuccess }) {
                   type="text"
                   required
                   autoFocus
+                  autoComplete="username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="VD: admin hoặc user1"
+                  placeholder="Nhập tên đăng nhập nội bộ..."
                   className="w-full pl-9 pr-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition"
                 />
                 <User className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
@@ -94,6 +100,7 @@ export default function LoginPage({ onLoginSuccess }) {
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Nhập mật khẩu..."
@@ -128,8 +135,8 @@ export default function LoginPage({ onLoginSuccess }) {
           </form>
         </div>
 
-        <p className="text-center text-[11px] text-slate-400 mt-4">
-          Chỉ Quản Trị Viên (Admin) mới có quyền tạo thêm tài khoản và phân quyền vào trang Quản Trị.
+        <p className="text-center text-[11px] text-slate-400 mt-4 leading-relaxed">
+          Hệ thống nội bộ Trung Tâm Sông Tiền. Chỉ nhân sự được Quản Trị Viên cấp tài khoản mới có quyền truy cập.
         </p>
       </div>
     </div>

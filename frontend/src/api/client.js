@@ -23,6 +23,14 @@ async function request(path, options = {}) {
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
+    if (response.status === 401 && path !== '/auth/login') {
+      try {
+        localStorage.removeItem('auth_token');
+      } catch (_) {}
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('auth:unauthorized'));
+      }
+    }
     const error = new Error(data.error || data.message || `HTTP Error ${response.status}`);
     error.status = response.status;
     error.payload = data;
@@ -36,12 +44,16 @@ export const api = {
   login: (body) => request('/auth/login', { method: 'POST', body: JSON.stringify(body) }),
   getMe: () => request('/auth/me'),
   logout: () => request('/auth/logout', { method: 'POST' }),
+  changePassword: (body) =>
+    request('/auth/change-password', { method: 'POST', body: JSON.stringify(body) }),
 
   // User Management (Admin Only)
   getUsers: () => request('/admin/users'),
   createUser: (body) => request('/admin/users', { method: 'POST', body: JSON.stringify(body) }),
   updateUser: (id, body) =>
     request(`/admin/users/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  revokeUserSessions: (id) =>
+    request(`/admin/users/${id}/revoke-sessions`, { method: 'POST' }),
   deleteUser: (id) => request(`/admin/users/${id}`, { method: 'DELETE' }),
 
   // Groups

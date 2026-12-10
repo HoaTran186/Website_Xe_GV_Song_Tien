@@ -2,15 +2,22 @@ const { getDb } = require('../db/database');
 const {
   hashPassword,
   verifyPassword,
+  verifyDummyPassword,
+  validateUsername,
+  validatePasswordStrength,
   findUserByUsername,
   findUserById,
   createSession,
   deleteSession,
+  deleteAllUserSessions,
+  deleteOtherUserSessions,
+  cleanupExpiredSessions,
 } = require('../services/authService');
+const { recordFailedLogin, clearFailedLogin } = require('../middleware/rateLimit');
 
 function login(req, res) {
   try {
-    const { username, password } = req.body;
+    const { username, password } = req.body || {};
     const cleanUsername = String(username || '').trim().toLowerCase();
     const cleanPassword = String(password || '');
 
@@ -20,14 +27,24 @@ function login(req, res) {
 
     const user = findUserByUsername(cleanUsername);
     if (!user) {
+      verifyDummyPassword(cleanPassword);
+      recordFailedLogin(req, cleanUsername);
       return res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không chính xác.' });
     }
 
     const isValid = verifyPassword(cleanPassword, user.password_hash, user.salt);
     if (!isValid) {
+      recordFailedLogin(req, cleanUsername);
       return res.status(401).json({ error: 'Tên đăng nhập hoặc mật khẩu không chính xác.' });
     }
 
+    if (user.is_active === 0) {
+      return res.status(403).json({
+        error: 'Tài khoản này đã bị Quản Trị Viên tạm khóa. Vui lòng liên hệ nội bộ công ty.',
+      });
+    }
+
+    clearFailedLogin(req, cleanUsername);
     const token = createSession(user.id);
 
     res.json({
@@ -37,6 +54,7 @@ function login(req, res) {
         username: user.username,
         full_name: user.full_name,
         role: user.role,
+        is_active: true,
       },
     });
   } catch (err) {
@@ -62,14 +80,88 @@ function logout(req, res) {
   }
 }
 
+function changeMyPassword(req, res) {
+  try {
+    const db = getDb();
+    const { current_password, new_password } = req.body || {};
+    const currentPwd = String(current_password || '');
+    const newPwd = String(new_password || '');
+
+    if (!currentPwd || !newPwd) {
+      return res
+        .status(400)
+        .json({ error: 'Vui lòng nhập đầy đủ Mật khẩu hiện tại và Mật khẩu mới.' });
+    }
+
+    const userRecord = db
+      .prepare('SELECT * FROM users WHERE id = ?')
+      .get(Number(req.user.id));
+
+    if (!userRecord) {
+      return res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+    }
+
+    const isCurrentValid = verifyPassword(
+      currentPwd,
+      userRecord.password_hash,
+      userRecord.salt
+    );
+    if (!isCurrentValid) {
+      return res.status(400).json({ error: 'Mật khẩu hiện tại không chính xác.' });
+    }
+
+    if (currentPwd === newPwd) {
+      return res
+        .status(400)
+        .json({ error: 'Mật khẩu mới phải khác với mật khẩu hiện tại.' });
+    }
+
+    const strength = validatePasswordStrength(newPwd);
+    if (!strength.valid) {
+      return res.status(400).json({ error: strength.error });
+    }
+
+    const { hash, salt } = hashPassword(newPwd);
+    db.prepare('UPDATE users SET password_hash = ?, salt = ? WHERE id = ?').run(
+      hash,
+      salt,
+      Number(req.user.id)
+    );
+
+    // Đăng xuất tất cả các thiết bị khác để bảo vệ tài khoản ngay lập tức
+    deleteOtherUserSessions(req.user.id, req.token);
+
+    res.json({
+      message: 'Đổi mật khẩu thành công! Tất cả các thiết bị khác đã được đăng xuất tự động.',
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
 // ================= ADMIN USER MANAGEMENT =================
 function listUsers(req, res) {
   try {
     const db = getDb();
+    cleanupExpiredSessions(db);
     const users = db
-      .prepare('SELECT id, username, full_name, role, created_at FROM users ORDER BY id ASC')
+      .prepare(
+        `SELECT u.id, u.username, u.full_name, u.role, COALESCE(u.is_active, 1) AS is_active,
+                u.created_at,
+                (SELECT COUNT(*) FROM user_sessions s
+                 WHERE s.user_id = u.id AND s.expires_at > datetime('now')) AS active_sessions
+         FROM users u
+         ORDER BY u.id ASC`
+      )
       .all();
-    res.json(users);
+
+    res.json(
+      users.map((u) => ({
+        ...u,
+        is_active: Boolean(u.is_active),
+        active_sessions: Number(u.active_sessions || 0),
+      }))
+    );
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -78,38 +170,43 @@ function listUsers(req, res) {
 function createUser(req, res) {
   try {
     const db = getDb();
-    const { username, password, full_name, role } = req.body;
+    const { username, password, full_name, role } = req.body || {};
 
-    const cleanUsername = String(username || '').trim().toLowerCase();
+    const usernameCheck = validateUsername(username);
+    if (!usernameCheck.valid) {
+      return res.status(400).json({ error: usernameCheck.error });
+    }
+
     const cleanFullName = String(full_name || '').trim();
-    const cleanPassword = String(password || '').trim();
+    const cleanPassword = String(password || '');
     const targetRole = role === 'admin' ? 'admin' : 'user';
 
-    if (!cleanUsername || cleanUsername.length < 3) {
-      return res.status(400).json({ error: 'Tên đăng nhập phải có ít nhất 3 ký tự.' });
-    }
-    if (!cleanPassword || cleanPassword.length < 4) {
-      return res.status(400).json({ error: 'Mật khẩu phải có ít nhất 4 ký tự.' });
-    }
     if (!cleanFullName || cleanFullName.length < 2) {
       return res.status(400).json({ error: 'Họ tên người dùng phải có ít nhất 2 ký tự.' });
     }
 
-    const existing = findUserByUsername(cleanUsername);
+    const passwordCheck = validatePasswordStrength(cleanPassword);
+    if (!passwordCheck.valid) {
+      return res.status(400).json({ error: passwordCheck.error });
+    }
+
+    const existing = findUserByUsername(usernameCheck.value);
     if (existing) {
-      return res.status(400).json({ error: `Tên đăng nhập "${cleanUsername}" đã tồn tại.` });
+      return res
+        .status(400)
+        .json({ error: `Tên đăng nhập "${usernameCheck.value}" đã tồn tại.` });
     }
 
     const { hash, salt } = hashPassword(cleanPassword);
     const info = db
       .prepare(
-        `INSERT INTO users (username, password_hash, salt, full_name, role)
-         VALUES (?, ?, ?, ?, ?)`
+        `INSERT INTO users (username, password_hash, salt, full_name, role, is_active)
+         VALUES (?, ?, ?, ?, ?, 1)`
       )
-      .run(cleanUsername, hash, salt, cleanFullName, targetRole);
+      .run(usernameCheck.value, hash, salt, cleanFullName, targetRole);
 
     const created = findUserById(info.lastInsertRowid);
-    res.status(201).json(created);
+    res.status(201).json({ ...created, active_sessions: 0 });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -119,33 +216,86 @@ function updateUser(req, res) {
   try {
     const db = getDb();
     const { id } = req.params;
-    const { full_name, role, password } = req.body;
+    const { full_name, role, password, is_active } = req.body || {};
+    const targetId = Number(id);
 
-    const existing = findUserById(Number(id));
+    const existing = findUserById(targetId);
     if (!existing) {
       return res.status(404).json({ error: 'Tài khoản không tồn tại.' });
     }
 
+    const isSelf = targetId === Number(req.user.id);
     const targetFullName = full_name ? String(full_name).trim() : existing.full_name;
     const targetRole = role ? (role === 'admin' ? 'admin' : 'user') : existing.role;
+    const targetActive =
+      is_active !== undefined ? (Boolean(is_active) ? 1 : 0) : existing.is_active ? 1 : 0;
 
-    if (password && String(password).trim().length >= 4) {
-      const { hash, salt } = hashPassword(String(password).trim());
+    if (isSelf && targetRole !== 'admin') {
+      return res
+        .status(400)
+        .json({ error: 'Bạn không thể tự hạ quyền Quản Trị Viên của chính mình.' });
+    }
+    if (isSelf && targetActive === 0) {
+      return res.status(400).json({ error: 'Bạn không thể tự khóa tài khoản của chính mình.' });
+    }
+
+    const passwordProvided = password !== undefined && String(password).length > 0;
+    if (passwordProvided) {
+      const passwordCheck = validatePasswordStrength(String(password));
+      if (!passwordCheck.valid) {
+        return res.status(400).json({ error: passwordCheck.error });
+      }
+      const { hash, salt } = hashPassword(String(password));
       db.prepare(
         `UPDATE users
-         SET full_name = ?, role = ?, password_hash = ?, salt = ?
+         SET full_name = ?, role = ?, is_active = ?, password_hash = ?, salt = ?
          WHERE id = ?`
-      ).run(targetFullName, targetRole, hash, salt, Number(id));
+      ).run(targetFullName, targetRole, targetActive, hash, salt, targetId);
     } else {
       db.prepare(
         `UPDATE users
-         SET full_name = ?, role = ?
+         SET full_name = ?, role = ?, is_active = ?
          WHERE id = ?`
-      ).run(targetFullName, targetRole, Number(id));
+      ).run(targetFullName, targetRole, targetActive, targetId);
     }
 
-    const updated = findUserById(Number(id));
+    // Thu hồi ngay toàn bộ phiên đăng nhập khi đổi mật khẩu, đổi quyền hoặc khóa tài khoản
+    const roleChanged = targetRole !== existing.role;
+    const lockedNow = targetActive === 0;
+    if (passwordProvided || roleChanged || lockedNow) {
+      if (isSelf) {
+        deleteOtherUserSessions(targetId, req.token);
+      } else {
+        deleteAllUserSessions(targetId);
+      }
+    }
+
+    const updated = findUserById(targetId);
     res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+function revokeUserSessions(req, res) {
+  try {
+    const targetId = Number(req.params.id);
+    const existing = findUserById(targetId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Tài khoản không tồn tại.' });
+    }
+
+    if (targetId === Number(req.user.id)) {
+      deleteOtherUserSessions(targetId, req.token);
+      return res.json({
+        message: 'Đã đăng xuất toàn bộ các thiết bị khác của tài khoản bạn.',
+      });
+    }
+
+    deleteAllUserSessions(targetId);
+    res.json({
+      message: `Đã thu hồi toàn bộ phiên đăng nhập của tài khoản "${existing.username}".`,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -165,6 +315,7 @@ function deleteUser(req, res) {
       return res.status(404).json({ error: 'Tài khoản không tồn tại.' });
     }
 
+    deleteAllUserSessions(Number(id));
     db.prepare('DELETE FROM users WHERE id = ?').run(Number(id));
     res.json({ message: `Đã xóa tài khoản "${existing.username}".` });
   } catch (err) {
@@ -176,8 +327,10 @@ module.exports = {
   login,
   getMe,
   logout,
+  changeMyPassword,
   listUsers,
   createUser,
   updateUser,
+  revokeUserSessions,
   deleteUser,
 };
