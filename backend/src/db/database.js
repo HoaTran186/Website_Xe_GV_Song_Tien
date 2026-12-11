@@ -74,13 +74,64 @@ function runSafeMigrations(db) {
     }
   }
 
-  // Kiểm tra bảng opening_courses
+  // Kiểm tra bảng opening_courses (nâng cấp thêm training_center 'MAIN'/'RENTED' và cho phép 2 trung tâm mở khóa cùng ngày)
   const courseCols = db.prepare("PRAGMA table_info('opening_courses')").all();
   if (courseCols.length > 0) {
     const cNames = new Set(courseCols.map((c) => c.name));
+    const tableSqlRow = db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'opening_courses'")
+      .get();
+    const hasOldOpeningDateUnique =
+      tableSqlRow && /opening_date\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(tableSqlRow.sql || '');
+
     if (!cNames.has('closing_date')) {
       db.exec("ALTER TABLE opening_courses ADD COLUMN closing_date TEXT DEFAULT '';");
     }
+
+    if (!cNames.has('training_center') || hasOldOpeningDateUnique) {
+      db.exec('PRAGMA foreign_keys = OFF;');
+      db.exec('BEGIN TRANSACTION;');
+      try {
+        db.exec(`
+          CREATE TABLE opening_courses_new (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              course_name TEXT NOT NULL,
+              opening_date TEXT NOT NULL,
+              closing_date TEXT DEFAULT '',
+              training_center TEXT NOT NULL DEFAULT 'MAIN' CHECK(training_center IN ('MAIN', 'RENTED')),
+              notes TEXT DEFAULT '',
+              created_at TEXT NOT NULL DEFAULT (date('now')),
+              UNIQUE(course_name, opening_date, training_center)
+          );
+        `);
+
+        if (cNames.has('training_center')) {
+          db.exec(`
+            INSERT INTO opening_courses_new (id, course_name, opening_date, closing_date, training_center, notes, created_at)
+            SELECT id, course_name, opening_date, COALESCE(closing_date, ''),
+                   CASE WHEN UPPER(COALESCE(training_center, 'MAIN')) = 'RENTED' THEN 'RENTED' ELSE 'MAIN' END,
+                   COALESCE(notes, ''), created_at
+            FROM opening_courses;
+          `);
+        } else {
+          db.exec(`
+            INSERT INTO opening_courses_new (id, course_name, opening_date, closing_date, training_center, notes, created_at)
+            SELECT id, course_name, opening_date, COALESCE(closing_date, ''), 'MAIN', COALESCE(notes, ''), created_at
+            FROM opening_courses;
+          `);
+        }
+
+        db.exec('DROP TABLE opening_courses;');
+        db.exec('ALTER TABLE opening_courses_new RENAME TO opening_courses;');
+        db.exec('COMMIT;');
+      } catch (err) {
+        db.exec('ROLLBACK;');
+        throw err;
+      } finally {
+        db.exec('PRAGMA foreign_keys = ON;');
+      }
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_opening_courses_center_date ON opening_courses(training_center, opening_date);');
   }
 
   // Kiểm tra bảng course_allocations
@@ -135,6 +186,9 @@ function runSafeMigrations(db) {
   const userColNames = new Set(userCols.map((c) => c.name));
   if (!userColNames.has('is_active')) {
     db.exec('ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1;');
+  }
+  if (!userColNames.has('must_change_password')) {
+    db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;');
   }
 
   const sessionCols = db.prepare("PRAGMA table_info('user_sessions')").all();

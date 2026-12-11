@@ -38,10 +38,12 @@ CREATE INDEX IF NOT EXISTS idx_vehicles_normalized_plate ON vehicles(normalized_
 CREATE TABLE IF NOT EXISTS opening_courses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     course_name TEXT NOT NULL,
-    opening_date TEXT NOT NULL UNIQUE,
+    opening_date TEXT NOT NULL,
     closing_date TEXT DEFAULT '',
+    training_center TEXT NOT NULL DEFAULT 'MAIN' CHECK(training_center IN ('MAIN', 'RENTED')),
     notes TEXT DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (date('now'))
+    created_at TEXT NOT NULL DEFAULT (date('now')),
+    UNIQUE(course_name, opening_date, training_center)
 );
 
 CREATE TABLE IF NOT EXISTS course_allocations (

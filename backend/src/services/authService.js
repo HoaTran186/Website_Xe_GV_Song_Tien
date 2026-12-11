@@ -82,6 +82,33 @@ function validatePasswordStrength(password) {
   return { valid: true };
 }
 
+function generateTemporaryPassword() {
+  // Sinh mật khẩu tạm dễ đọc (tránh ký tự dễ nhầm lẫn như 0/O, 1/l/I) gồm chữ hoa, chữ thường và số
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghjkmnpqrstuvwxyz';
+  const digits = '23456789';
+  const all = upper + lower + digits;
+
+  const pick = (charset) => charset[crypto.randomInt(0, charset.length)];
+  const chars = [
+    pick(upper),
+    pick(upper),
+    pick(lower),
+    pick(lower),
+    pick(digits),
+    pick(digits),
+  ];
+  for (let i = 0; i < 4; i++) {
+    chars.push(pick(all));
+  }
+  // Trộn ngẫu nhiên các ký tự bằng Fisher-Yates dùng crypto.randomInt
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
+
 function hashSessionToken(rawToken) {
   return crypto.createHash('sha256').update(String(rawToken || '')).digest('hex');
 }
@@ -97,7 +124,10 @@ function findUserById(id) {
   const db = getDb();
   const row = db
     .prepare(
-      `SELECT id, username, full_name, role, COALESCE(is_active, 1) AS is_active, created_at
+      `SELECT id, username, full_name, role,
+              COALESCE(is_active, 1) AS is_active,
+              COALESCE(must_change_password, 0) AS must_change_password,
+              created_at
        FROM users
        WHERE id = ?`
     )
@@ -106,6 +136,7 @@ function findUserById(id) {
   return {
     ...row,
     is_active: Boolean(row.is_active),
+    must_change_password: Boolean(row.must_change_password),
   };
 }
 
@@ -176,7 +207,9 @@ function getUserByToken(rawToken) {
   const tokenHash = hashSessionToken(rawToken);
   const row = db
     .prepare(
-      `SELECT u.id, u.username, u.full_name, u.role, COALESCE(u.is_active, 1) AS is_active,
+      `SELECT u.id, u.username, u.full_name, u.role,
+              COALESCE(u.is_active, 1) AS is_active,
+              COALESCE(u.must_change_password, 0) AS must_change_password,
               u.created_at, s.expires_at
        FROM user_sessions s
        JOIN users u ON u.id = s.user_id
@@ -194,6 +227,7 @@ function getUserByToken(rawToken) {
     full_name: row.full_name,
     role: row.role,
     is_active: Boolean(row.is_active),
+    must_change_password: Boolean(row.must_change_password),
     created_at: row.created_at,
     session_expires_at: row.expires_at,
   };
@@ -263,6 +297,7 @@ module.exports = {
   verifyDummyPassword,
   validateUsername,
   validatePasswordStrength,
+  generateTemporaryPassword,
   hashSessionToken,
   findUserByUsername,
   findUserById,

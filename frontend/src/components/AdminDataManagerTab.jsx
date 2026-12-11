@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { downloadTableSampleExcel, parseExcelFileToRows } from './ExcelImportBox';
+import ResetPasswordModal from './ResetPasswordModal';
+import AdminOverviewDashboard from './AdminOverviewDashboard';
 import { formatDateVN, toISODate } from '../utils/dateFormat';
 
 function highlightMatch(text, query) {
@@ -41,11 +43,15 @@ export default function AdminDataManagerTab({
   groups = [],
   teachers = [],
   courses = [],
+  attentionReport = null,
+  currentUser = null,
   onRefreshAll,
   onBackToUser,
 }) {
-  const [subTab, setSubTab] = useState('all');
+  const [subTab, setSubTab] = useState('overview');
   const [teacherSearch, setTeacherSearch] = useState('');
+  const [teacherTypeFilter, setTeacherTypeFilter] = useState('all'); // 'all' | 'paired' | 'teacher_only' | 'vehicle_only'
+  const [teacherEntryMode, setTeacherEntryMode] = useState('BOTH'); // 'BOTH' | 'TEACHER_ONLY' | 'VEHICLE_ONLY'
   const [groupSearch, setGroupSearch] = useState('');
   const [courseSearch, setCourseSearch] = useState('');
   const [allocSearch, setAllocSearch] = useState('');
@@ -53,30 +59,107 @@ export default function AdminDataManagerTab({
 
   const [allocations, setAllocations] = useState([]);
   const [userList, setUserList] = useState([]);
+  const [resetPwdTargetUser, setResetPwdTargetUser] = useState(null);
   const [statusMsg, setStatusMsg] = useState(null);
   const [errorMsg, setErrorMsg] = useState(null);
 
+  // Danh sách toàn bộ Xe lẻ (Nhóm dư xe, chưa gắn giáo viên cố định)
+  const spareVehicles = useMemo(() => {
+    if (!Array.isArray(groups)) return [];
+    return groups.flatMap((g) =>
+      (g.spare_vehicles || []).map((sv) => ({
+        ...sv,
+        group_id: sv.group_id || g.id,
+        group_name: sv.group_name || g.name,
+        group_has_business_household: Boolean(g.has_business_household),
+      }))
+    );
+  }, [groups]);
+
+  // Danh sách gộp Giáo viên (đủ cặp + dư GV chưa có xe) và Xe lẻ (dư xe chưa có GV)
+  const unifiedTeacherVehicleRows = useMemo(() => {
+    const teacherRows = (Array.isArray(teachers) ? teachers : []).map((t) => ({
+      rowKey: `teacher-${t.id}`,
+      rowType: t.vehicle ? 'paired' : 'teacher_only',
+      id: t.id,
+      teacher: t,
+      spareVehicle: null,
+      group_id: t.group_id,
+      group_name: t.group_name || '',
+      full_name: t.full_name || '',
+      phone: t.phone || '',
+      license_plate: t.vehicle?.license_plate || '',
+      vehicle_class: t.vehicle?.vehicle_class || '',
+      max_quota: t.vehicle?.max_quota || 5,
+      has_business_household: Boolean(t.has_business_household),
+    }));
+
+    const spareRows = spareVehicles.map((sv) => ({
+      rowKey: `vehicle-${sv.id}`,
+      rowType: 'vehicle_only',
+      id: sv.id,
+      teacher: null,
+      spareVehicle: sv,
+      group_id: sv.group_id,
+      group_name: sv.group_name || '',
+      full_name: '',
+      phone: '',
+      license_plate: sv.license_plate || '',
+      vehicle_class: sv.vehicle_class || 'B2',
+      max_quota: sv.max_quota || 5,
+      has_business_household: Boolean(sv.group_has_business_household),
+    }));
+
+    return [...teacherRows, ...spareRows];
+  }, [teachers, spareVehicles]);
+
+  const teacherVehicleCounts = useMemo(() => {
+    let paired = 0;
+    let teacherOnly = 0;
+    let vehicleOnly = 0;
+    for (const r of unifiedTeacherVehicleRows) {
+      if (r.rowType === 'paired') paired += 1;
+      else if (r.rowType === 'teacher_only') teacherOnly += 1;
+      else vehicleOnly += 1;
+    }
+    return {
+      all: unifiedTeacherVehicleRows.length,
+      paired,
+      teacherOnly,
+      vehicleOnly,
+    };
+  }, [unifiedTeacherVehicleRows]);
+
   const filteredTeachers = useMemo(() => {
-    if (!Array.isArray(teachers)) return [];
     const q = teacherSearch.trim().toLowerCase();
-    if (!q) return teachers;
-    return teachers.filter((t) => {
-      const name = (t.full_name || '').toLowerCase();
-      const phone = (t.phone || '').toLowerCase();
-      const groupName = (t.group_name || '').toLowerCase();
-      const plate = (t.vehicle?.license_plate || '').toLowerCase();
-      const vClass = (t.vehicle?.vehicle_class || '').toLowerCase();
-      const idStr = String(t.id || '');
+    return unifiedTeacherVehicleRows.filter((row) => {
+      if (teacherTypeFilter !== 'all' && row.rowType !== teacherTypeFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const name = row.full_name.toLowerCase();
+      const phone = row.phone.toLowerCase();
+      const groupName = row.group_name.toLowerCase();
+      const plate = row.license_plate.toLowerCase();
+      const vClass = row.vehicle_class.toLowerCase();
+      const idStr = String(row.id || '');
+      const typeLabel =
+        row.rowType === 'teacher_only'
+          ? 'chưa có xe dư giáo viên'
+          : row.rowType === 'vehicle_only'
+          ? 'xe lẻ dư xe chưa gắn gv'
+          : 'đủ cặp';
       return (
         name.includes(q) ||
         phone.includes(q) ||
         groupName.includes(q) ||
         plate.includes(q) ||
         vClass.includes(q) ||
-        idStr.includes(q)
+        idStr.includes(q) ||
+        typeLabel.includes(q)
       );
     });
-  }, [teachers, teacherSearch]);
+  }, [unifiedTeacherVehicleRows, teacherSearch, teacherTypeFilter]);
 
   const filteredGroups = useMemo(() => {
     if (!Array.isArray(groups)) return [];
@@ -99,12 +182,14 @@ export default function AdminDataManagerTab({
       const name = (c.course_name || '').toLowerCase();
       const openDate = c.opening_date ? formatDateVN(c.opening_date).toLowerCase() : '';
       const closeDate = c.closing_date ? formatDateVN(c.closing_date).toLowerCase() : '';
+      const centerLabel = (c.training_center === 'RENTED' ? 'trung tâm thuê ngoài 250' : 'trung tâm chính sông tiền 1000');
       const notes = (c.notes || '').toLowerCase();
       const idStr = String(c.id || '');
       return (
         name.includes(q) ||
         openDate.includes(q) ||
         closeDate.includes(q) ||
+        centerLabel.includes(q) ||
         notes.includes(q) ||
         idStr.includes(q)
       );
@@ -153,9 +238,10 @@ export default function AdminDataManagerTab({
     notes: '',
   });
 
-  // State form Giáo viên & Xe
+  // State form Giáo viên & Xe (hỗ trợ cả GV đủ cặp, GV không có xe và Xe lẻ chưa gắn GV)
   const [teacherForm, setTeacherForm] = useState({
     id: null,
+    editingType: null, // null | 'teacher' | 'spare_vehicle'
     group_id: groups[0]?.id || '',
     full_name: '',
     phone: '',
@@ -171,6 +257,7 @@ export default function AdminDataManagerTab({
     course_name: '',
     opening_date: '',
     closing_date: '',
+    training_center: 'MAIN',
     notes: '',
   });
 
@@ -334,59 +421,137 @@ export default function AdminDataManagerTab({
     }
   };
 
-  // --- CRUD Giáo Viên & Xe ---
+  // --- CRUD Giáo Viên & Xe (Hỗ trợ đầy đủ: Đủ cặp GV+Xe | Dư GV chưa có xe | Dư Xe lẻ chưa gắn GV) ---
+  const resetTeacherForm = (keepGroupId = null) => {
+    setTeacherForm({
+      id: null,
+      editingType: null,
+      group_id: keepGroupId || groups[0]?.id || '',
+      full_name: '',
+      phone: '',
+      has_business_household: true,
+      license_plate: '',
+      vehicle_class: 'B2',
+      max_quota: 5,
+    });
+  };
+
   const handleSaveTeacher = async (e) => {
     e.preventDefault();
+    setErrorMsg(null);
     try {
       const targetGroupId = Number(teacherForm.group_id || groups[0]?.id);
       const trimmedTeacher = String(teacherForm.full_name || '').trim();
       const trimmedPlate = String(teacherForm.license_plate || '').trim();
 
-      // Nếu để trống tên Giáo viên mà chỉ nhập Biển số xe -> Thêm Xe lẻ vào nhóm (ví dụ nhóm có 5 xe nhưng chỉ có 4 GV)
-      if (!teacherForm.id && !trimmedTeacher && trimmedPlate) {
-        await api.createVehicle({
-          group_id: targetGroupId,
-          license_plate: trimmedPlate,
-          vehicle_class: teacherForm.vehicle_class || 'B2',
-          max_quota: Number(teacherForm.max_quota) || 5,
-        });
-        notify(`Đã thêm Xe lẻ "${trimmedPlate}" (chưa có GV cố định) vào nhóm!`);
-        setTeacherForm({
-          id: null,
-          group_id: groups[0]?.id || '',
-          full_name: '',
-          phone: '',
-          has_business_household: true,
-          license_plate: '',
-          vehicle_class: 'B2',
-          max_quota: 5,
-        });
+      // 1. Đang chỉnh sửa một Xe lẻ (chưa gắn GV)
+      if (teacherForm.id && teacherForm.editingType === 'spare_vehicle') {
+        if (!trimmedPlate) {
+          setErrorMsg('Vui lòng nhập Biển số xe.');
+          return;
+        }
+        // Nếu Admin nhập thêm tên GV -> tạo GV và ghép vào chính xe lẻ này luôn!
+        if (trimmedTeacher) {
+          await api.updateVehicle(teacherForm.id, {
+            group_id: targetGroupId,
+            license_plate: trimmedPlate,
+            vehicle_class: teacherForm.vehicle_class || 'B2',
+            max_quota: Number(teacherForm.max_quota) || 5,
+          });
+          await api.createTeacher({
+            group_id: targetGroupId,
+            full_name: trimmedTeacher,
+            phone: teacherForm.phone || '',
+            has_business_household: teacherForm.has_business_household,
+            license_plate: trimmedPlate,
+            vehicle_class: teacherForm.vehicle_class || 'B2',
+            max_quota: Number(teacherForm.max_quota) || 5,
+          });
+          notify(`Đã gắn Giáo viên "${trimmedTeacher}" vào Xe "${trimmedPlate}" thành công!`);
+        } else {
+          await api.updateVehicle(teacherForm.id, {
+            group_id: targetGroupId,
+            license_plate: trimmedPlate,
+            vehicle_class: teacherForm.vehicle_class || 'B2',
+            max_quota: Number(teacherForm.max_quota) || 5,
+          });
+          notify(`Đã cập nhật thông tin Xe lẻ "${trimmedPlate}" thành công!`);
+        }
+        resetTeacherForm(targetGroupId);
         onRefreshAll();
         return;
       }
 
-      const payload = {
-        ...teacherForm,
-        group_id: targetGroupId,
-        max_quota: Number(teacherForm.max_quota) || 5,
-      };
-      if (teacherForm.id) {
-        await api.updateTeacher(teacherForm.id, payload);
-        notify(`Đã cập nhật thông tin Giáo viên & Xe #${teacherForm.id}!`);
-      } else {
-        await api.createTeacher(payload);
-        notify('Đã thêm Giáo viên & Xe mới thành công!');
+      // 2. Đang chỉnh sửa một Giáo viên (có thể gắn xe mới hoặc để trống biển số để tách thành GV không có xe)
+      if (teacherForm.id && teacherForm.editingType === 'teacher') {
+        if (!trimmedTeacher) {
+          setErrorMsg('Vui lòng nhập Họ tên giáo viên.');
+          return;
+        }
+        await api.updateTeacher(teacherForm.id, {
+          group_id: targetGroupId,
+          full_name: trimmedTeacher,
+          phone: teacherForm.phone || '',
+          has_business_household: teacherForm.has_business_household,
+          license_plate: trimmedPlate, // Trống -> tự tách xe về xe lẻ của nhóm
+          vehicle_class: teacherForm.vehicle_class || 'B2',
+          max_quota: Number(teacherForm.max_quota) || 5,
+        });
+        notify(
+          trimmedPlate
+            ? `Đã cập nhật Giáo viên "${trimmedTeacher}" (Xe ${trimmedPlate})!`
+            : `Đã cập nhật Giáo viên "${trimmedTeacher}" (không gắn xe riêng — sẽ mượn xe khi lên khóa)!`
+        );
+        resetTeacherForm(targetGroupId);
+        onRefreshAll();
+        return;
       }
-      setTeacherForm({
-        id: null,
-        group_id: groups[0]?.id || '',
-        full_name: '',
-        phone: '',
-        has_business_household: true,
-        license_plate: '',
-        vehicle_class: 'B2',
-        max_quota: 5,
+
+      // 3. Thêm mới theo 3 chế độ: Đủ cặp | Chỉ thêm GV (dư GV) | Chỉ thêm Xe lẻ (dư Xe)
+      const effectiveTeacher = teacherEntryMode === 'VEHICLE_ONLY' ? '' : trimmedTeacher;
+      const effectivePlate = teacherEntryMode === 'TEACHER_ONLY' ? '' : trimmedPlate;
+
+      if (teacherEntryMode === 'BOTH' && (!effectiveTeacher || !effectivePlate)) {
+        setErrorMsg(
+          'Chế độ Đủ Cặp cần nhập cả Họ tên giáo viên và Biển số xe (hoặc chuyển sang chế độ Chỉ Thêm Giáo Viên / Chỉ Thêm Xe Lẻ ở trên).'
+        );
+        return;
+      }
+      if (!effectiveTeacher && !effectivePlate) {
+        setErrorMsg('Vui lòng nhập Họ tên giáo viên hoặc Biển số xe.');
+        return;
+      }
+
+      // Trường hợp Chỉ thêm Xe lẻ (Nhóm dư xe, chưa có giáo viên)
+      if (!effectiveTeacher && effectivePlate) {
+        await api.createVehicle({
+          group_id: targetGroupId,
+          license_plate: effectivePlate,
+          vehicle_class: teacherForm.vehicle_class || 'B2',
+          max_quota: Number(teacherForm.max_quota) || 5,
+        });
+        notify(`Đã thêm Xe lẻ "${effectivePlate}" (dư xe — chưa gắn GV) vào nhóm!`);
+        resetTeacherForm(targetGroupId);
+        onRefreshAll();
+        return;
+      }
+
+      // Trường hợp Chỉ thêm Giáo viên (Nhóm dư GV, chưa có xe) HOẶC Đủ cặp GV + Xe
+      await api.createTeacher({
+        group_id: targetGroupId,
+        full_name: effectiveTeacher,
+        phone: teacherForm.phone || '',
+        has_business_household: teacherForm.has_business_household,
+        license_plate: effectivePlate,
+        vehicle_class: teacherForm.vehicle_class || 'B2',
+        max_quota: Number(teacherForm.max_quota) || 5,
       });
+      notify(
+        effectivePlate
+          ? `Đã thêm Giáo viên "${effectiveTeacher}" kèm Xe "${effectivePlate}" thành công!`
+          : `Đã thêm Giáo viên "${effectiveTeacher}" (dư GV — chưa có xe riêng) vào nhóm thành công!`
+      );
+      resetTeacherForm(targetGroupId);
       onRefreshAll();
     } catch (err) {
       setErrorMsg(err.message);
@@ -404,6 +569,17 @@ export default function AdminDataManagerTab({
     }
   };
 
+  const handleDeleteSpareVehicle = async (id, plate) => {
+    if (!window.confirm(`Xóa xe lẻ "${plate}" khỏi hệ thống?`)) return;
+    try {
+      await api.deleteVehicle(id);
+      notify(`Đã xóa xe lẻ "${plate}".`);
+      onRefreshAll();
+    } catch (err) {
+      setErrorMsg(err.message);
+    }
+  };
+
   // --- CRUD Khóa Khai Giảng ---
   const handleSaveCourse = async (e) => {
     e.preventDefault();
@@ -415,7 +591,14 @@ export default function AdminDataManagerTab({
         await api.createCourse(courseForm);
         notify('Đã tạo Khóa khai giảng mới!');
       }
-      setCourseForm({ id: null, course_name: '', opening_date: '', notes: '' });
+      setCourseForm({
+        id: null,
+        course_name: '',
+        opening_date: '',
+        closing_date: '',
+        training_center: 'MAIN',
+        notes: '',
+      });
       onRefreshAll();
     } catch (err) {
       setErrorMsg(err.message);
@@ -612,14 +795,17 @@ export default function AdminDataManagerTab({
         </div>
       )}
 
-      {/* Điều Hướng Phân Hệ Quản Trị */}
+      {/* Điều Hướng Phân Hệ Quản Trị (Tách riêng từng trang rõ ràng) */}
       <div className="bg-white p-2.5 sm:p-3 rounded-xl sm:rounded-2xl shadow-sm border border-slate-200/80 flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar sm:flex-wrap">
         {[
-          { id: 'all', label: 'Tất Cả Phân Hệ' },
+          { id: 'overview', label: '📊 Tổng Quan & Biểu Đồ' },
           { id: 'courses', label: `1. Khóa Khai Giảng (${courses.length})` },
-          { id: 'teachers', label: `2. Giáo Viên & Xe (${teachers.length})` },
+          {
+            id: 'teachers',
+            label: `2. Giáo Viên & Xe (${teachers.length + spareVehicles.length})`,
+          },
           { id: 'groups', label: `3. Nhóm Giáo Viên (${groups.length})` },
-          { id: 'allocations', label: `4. Sửa Bản Ghi Lên Khóa (${allocations.length})` },
+          { id: 'allocations', label: `4. Bản Ghi Lên Khóa (${allocations.length})` },
           { id: 'users', label: `👤 Quản Lý Tài Khoản (${userList.length})` },
         ].map((item) => (
           <button
@@ -636,8 +822,24 @@ export default function AdminDataManagerTab({
         ))}
       </div>
 
+      {/* TRANG ĐẦU ADMIN: TỔNG QUAN & BIỂU ĐỒ THỐNG KÊ */}
+      {subTab === 'overview' && (
+        <AdminOverviewDashboard
+          groups={groups}
+          teachers={teachers}
+          courses={courses}
+          allocations={allocations}
+          userList={userList}
+          attentionReport={attentionReport}
+          onNavigateTab={(tabId) => {
+            setSubTab(tabId);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        />
+      )}
+
       {/* PHÂN HỆ QUẢN LÝ TÀI KHOẢN NGƯỜI DÙNG & PHÂN QUYỀN (CHỈ ADMIN) */}
-      {(subTab === 'all' || subTab === 'users') && (
+      {subTab === 'users' && (
         <div className="space-y-4">
           <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -832,9 +1034,23 @@ export default function AdminDataManagerTab({
                         <span className="px-2 py-0.5 bg-slate-100 text-slate-700 font-semibold rounded-full text-[11px]">
                           {u.active_sessions || 0} thiết bị online
                         </span>
+                        {u.must_change_password && (
+                          <span className="px-2 py-0.5 bg-amber-100 text-amber-900 border border-amber-300 font-bold rounded-full text-[11px]">
+                            Chờ đổi MK tạm
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                      {(!currentUser || Number(currentUser.id) !== Number(u.id)) && (
+                        <button
+                          onClick={() => setResetPwdTargetUser(u)}
+                          className="px-2.5 py-1 bg-indigo-100 hover:bg-indigo-200 text-indigo-900 font-bold rounded cursor-pointer"
+                          title="Cấp lại mật khẩu mới khi nhân viên quên mật khẩu"
+                        >
+                          Cấp lại MK
+                        </button>
+                      )}
                       <button
                         onClick={() =>
                           setUserForm({
@@ -884,16 +1100,18 @@ export default function AdminDataManagerTab({
       </div>
     )}
 
-      {/* BẢNG 1: SỬA GIÁO VIÊN & XE */}
-      {(subTab === 'all' || subTab === 'teachers') && (
+      {/* BẢNG 1: SỬA GIÁO VIÊN & XE (HỖ TRỢ ĐỦ CẶP, DƯ GIÁO VIÊN KHÔNG XE, VÀ DƯ XE KHÔNG GV) */}
+      {subTab === 'teachers' && (
         <div className="space-y-4">
-          <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-slate-200 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                 {teacherForm.id ? (
                   <>
                     <Edit3 className="w-4 h-4 text-amber-600" />
-                    Đang Chỉnh Sửa Giáo Viên & Xe #{teacherForm.id}
+                    {teacherForm.editingType === 'spare_vehicle'
+                      ? `Đang Chỉnh Sửa Xe Lẻ #${teacherForm.id} (Nhóm Dư Xe)`
+                      : `Đang Chỉnh Sửa Giáo Viên #${teacherForm.id}`}
                   </>
                 ) : (
                   <>
@@ -904,6 +1122,71 @@ export default function AdminDataManagerTab({
               </h3>
               {renderTableExcelActions('teachers', 'Bảng Giáo Viên & Xe')}
             </div>
+
+            {/* Thanh chọn 3 chế độ nhập khi thêm mới: Đủ cặp | Chỉ thêm GV (dư GV) | Chỉ thêm Xe lẻ (dư Xe) */}
+            {!teacherForm.id && (
+              <div className="flex flex-wrap items-center gap-2 p-2 bg-slate-50 rounded-xl border border-slate-200">
+                <span className="text-[11px] font-bold text-slate-500 px-1.5">Chế độ nhập:</span>
+                {[
+                  {
+                    id: 'BOTH',
+                    label: '👤 + 🚗 Nhập Đủ Cặp (GV + Xe)',
+                    activeClass: 'bg-blue-700 text-white shadow-sm',
+                  },
+                  {
+                    id: 'TEACHER_ONLY',
+                    label: '👤 Chỉ Thêm Giáo Viên (Nhóm Dư GV / Không Xe)',
+                    activeClass: 'bg-indigo-700 text-white shadow-sm',
+                  },
+                  {
+                    id: 'VEHICLE_ONLY',
+                    label: '🚗 Chỉ Thêm Xe Lẻ (Nhóm Dư Xe / Không GV)',
+                    activeClass: 'bg-purple-700 text-white shadow-sm',
+                  },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setTeacherEntryMode(m.id);
+                      setErrorMsg(null);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                      teacherEntryMode === m.id
+                        ? m.activeClass
+                        : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Gợi ý nhanh theo chế độ đang chọn */}
+            {!teacherForm.id && teacherEntryMode === 'TEACHER_ONLY' && (
+              <div className="px-3.5 py-2.5 bg-indigo-50 border border-indigo-200 rounded-xl text-xs text-indigo-900">
+                <strong>Chế độ Dư Giáo Viên:</strong> Bạn chỉ cần nhập <strong>Nhóm</strong> và{' '}
+                <strong>Họ Tên Giáo Viên</strong> (không cần biển số xe). Khi lên khóa, giáo viên này có thể mượn xe của nhóm hoặc nhóm khác.
+              </div>
+            )}
+            {!teacherForm.id && teacherEntryMode === 'VEHICLE_ONLY' && (
+              <div className="px-3.5 py-2.5 bg-purple-50 border border-purple-200 rounded-xl text-xs text-purple-900">
+                <strong>Chế độ Dư Xe (Xe lẻ):</strong> Bạn chỉ cần nhập <strong>Nhóm</strong>,{' '}
+                <strong>Biển Số Xe</strong> và <strong>Hạng Xe</strong> (không cần tên giáo viên). Xe sẽ xuất hiện ngay trong bảng bên dưới để quản lý và ghép tên GV khi lên khóa.
+              </div>
+            )}
+            {teacherForm.id && teacherForm.editingType === 'teacher' && (
+              <div className="px-3.5 py-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950">
+                <strong>Mẹo chỉnh sửa:</strong> Bạn có thể để trống ô <strong>Biển Số Xe</strong> nếu giáo viên này chưa có xe riêng (hoặc muốn tách xe cũ về danh sách Xe lẻ của nhóm).
+              </div>
+            )}
+            {teacherForm.id && teacherForm.editingType === 'spare_vehicle' && (
+              <div className="px-3.5 py-2.5 bg-purple-50 border border-purple-200 rounded-xl text-xs text-purple-950">
+                <strong>Chỉnh sửa Xe lẻ:</strong> Để trống <strong>Họ Tên Giáo Viên</strong> nếu vẫn giữ là xe dư của nhóm, hoặc nhập tên GV mới nếu muốn gắn cố định xe này cho giáo viên đó.
+              </div>
+            )}
+
             <form onSubmit={handleSaveTeacher} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Nhóm Giáo Viên *</label>
@@ -919,99 +1202,136 @@ export default function AdminDataManagerTab({
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Họ Tên Giáo Viên (Trống nếu chỉ thêm Xe lẻ)
-                </label>
-                <input
-                  type="text"
-                  value={teacherForm.full_name}
-                  onChange={(e) => setTeacherForm({ ...teacherForm, full_name: e.target.value })}
-                  placeholder="Nhập tên GV (hoặc để trống nếu thêm xe lẻ)"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Số Điện Thoại</label>
-                <input
-                  type="text"
-                  value={teacherForm.phone}
-                  onChange={(e) => setTeacherForm({ ...teacherForm, phone: e.target.value })}
-                  placeholder="0909..."
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Trạng Thái Hộ Kinh Doanh</label>
-                <select
-                  value={teacherForm.has_business_household ? '1' : '0'}
-                  onChange={(e) =>
-                    setTeacherForm({ ...teacherForm, has_business_household: e.target.value === '1' })
-                  }
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
-                >
-                  <option value="1">Đã có Hộ Kinh Doanh</option>
-                  <option value="0">Chưa có Hộ Kinh Doanh</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Biển Số Xe *</label>
-                <input
-                  type="text"
-                  required
-                  value={teacherForm.license_plate}
-                  onChange={(e) => setTeacherForm({ ...teacherForm, license_plate: e.target.value })}
-                  placeholder="63A-123.45"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold uppercase"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Hạng Xe</label>
-                <select
-                  value={teacherForm.vehicle_class}
-                  onChange={(e) => setTeacherForm({ ...teacherForm, vehicle_class: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
-                >
-                  <option value="B1">Hạng B1 (Khóa B.01K...)</option>
-                  <option value="B2">Hạng B2 (Khóa BK...)</option>
-                  <option value="C1">Hạng C1 (Khóa C1K...)</option>
-                  <option value="C">Hạng C</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Định Mức HV (Mặc định 5)</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={15}
-                  value={teacherForm.max_quota}
-                  onChange={(e) => setTeacherForm({ ...teacherForm, max_quota: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
-                />
-              </div>
+
+              {/* Các trường Giáo viên: ẩn khi thêm mới ở chế độ Chỉ Thêm Xe Lẻ */}
+              {(teacherForm.id || teacherEntryMode !== 'VEHICLE_ONLY') && (
+                <>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      {teacherForm.editingType === 'spare_vehicle'
+                        ? 'Gắn Thêm Tên GV (Để trống nếu giữ Xe lẻ)'
+                        : 'Họ Tên Giáo Viên *'}
+                    </label>
+                    <input
+                      type="text"
+                      required={
+                        teacherForm.editingType === 'teacher' ||
+                        (!teacherForm.id && teacherEntryMode !== 'VEHICLE_ONLY')
+                      }
+                      value={teacherForm.full_name}
+                      onChange={(e) => setTeacherForm({ ...teacherForm, full_name: e.target.value })}
+                      placeholder={
+                        teacherForm.editingType === 'spare_vehicle'
+                          ? 'Trống = giữ xe lẻ; nhập tên để gắn GV...'
+                          : 'VD: Nguyễn Văn Hải...'
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Số Điện Thoại</label>
+                    <input
+                      type="text"
+                      value={teacherForm.phone}
+                      onChange={(e) => setTeacherForm({ ...teacherForm, phone: e.target.value })}
+                      placeholder="0909..."
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Trạng Thái Hộ Kinh Doanh</label>
+                    <select
+                      value={teacherForm.has_business_household ? '1' : '0'}
+                      onChange={(e) =>
+                        setTeacherForm({ ...teacherForm, has_business_household: e.target.value === '1' })
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                    >
+                      <option value="1">Đã có Hộ Kinh Doanh</option>
+                      <option value="0">Chưa có Hộ Kinh Doanh</option>
+                    </select>
+                  </div>
+                </>
+              )}
+
+              {/* Các trường Xe: ẩn khi thêm mới ở chế độ Chỉ Thêm Giáo Viên (Dư GV) */}
+              {(teacherForm.id || teacherEntryMode !== 'TEACHER_ONLY') && (
+                <>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      {teacherForm.editingType === 'teacher'
+                        ? 'Biển Số Xe (Để trống nếu GV không có xe)'
+                        : 'Biển Số Xe *'}
+                    </label>
+                    <input
+                      type="text"
+                      required={
+                        teacherForm.editingType === 'spare_vehicle' ||
+                        (!teacherForm.id && teacherEntryMode !== 'TEACHER_ONLY')
+                      }
+                      value={teacherForm.license_plate}
+                      onChange={(e) => setTeacherForm({ ...teacherForm, license_plate: e.target.value })}
+                      placeholder={
+                        teacherForm.editingType === 'teacher'
+                          ? '63A-123.45 (hoặc trống nếu chưa có xe)'
+                          : '63A-123.45'
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold uppercase"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Hạng Xe</label>
+                    <select
+                      value={teacherForm.vehicle_class}
+                      onChange={(e) => setTeacherForm({ ...teacherForm, vehicle_class: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                    >
+                      <option value="B1">Hạng B1 (Khóa B.01K...)</option>
+                      <option value="B2">Hạng B2 (Khóa BK...)</option>
+                      <option value="C1">Hạng C1 (Khóa C1K...)</option>
+                      <option value="C">Hạng C</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Định Mức HV (Mặc định 5)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={15}
+                      value={teacherForm.max_quota}
+                      onChange={(e) => setTeacherForm({ ...teacherForm, max_quota: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                    />
+                  </div>
+                </>
+              )}
+
               <div className="flex gap-2">
                 <button
                   type="submit"
-                  className="flex-1 py-2 bg-blue-700 hover:bg-blue-800 text-white font-bold text-xs rounded-lg"
+                  className={`flex-1 py-2 text-white font-bold text-xs rounded-lg transition cursor-pointer ${
+                    !teacherForm.id && teacherEntryMode === 'TEACHER_ONLY'
+                      ? 'bg-indigo-700 hover:bg-indigo-800'
+                      : !teacherForm.id && teacherEntryMode === 'VEHICLE_ONLY'
+                      ? 'bg-purple-700 hover:bg-purple-800'
+                      : 'bg-blue-700 hover:bg-blue-800'
+                  }`}
                 >
-                  {teacherForm.id ? 'Cập Nhật Giáo Viên' : '+ Thêm Mới'}
+                  {teacherForm.id
+                    ? teacherForm.editingType === 'spare_vehicle'
+                      ? 'Cập Nhật Xe Lẻ'
+                      : 'Cập Nhật Giáo Viên'
+                    : teacherEntryMode === 'TEACHER_ONLY'
+                    ? '+ Thêm Giáo Viên (Không Xe)'
+                    : teacherEntryMode === 'VEHICLE_ONLY'
+                    ? '+ Thêm Xe Lẻ (Không GV)'
+                    : '+ Thêm Mới Đủ Cặp'}
                 </button>
                 {teacherForm.id && (
                   <button
                     type="button"
-                    onClick={() =>
-                      setTeacherForm({
-                        id: null,
-                        group_id: groups[0]?.id || '',
-                        full_name: '',
-                        phone: '',
-                        has_business_household: true,
-                        license_plate: '',
-                        vehicle_class: 'B2',
-                        max_quota: 5,
-                      })
-                    }
-                    className="px-3 py-2 bg-slate-200 text-slate-700 font-bold text-xs rounded-lg"
+                    onClick={() => resetTeacherForm()}
+                    className="px-3 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-xs rounded-lg cursor-pointer"
                   >
                     Hủy
                   </button>
@@ -1021,35 +1341,66 @@ export default function AdminDataManagerTab({
           </div>
 
           <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-            {/* Thanh Tìm Kiếm Trực Tiếp Cho Bảng Giáo Viên & Xe */}
-            <div className="bg-slate-50 px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-slate-800 text-sm">
-                  Danh Sách Giáo Viên & Xe Đào Tạo
-                </span>
-                <span className="px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 text-xs font-bold">
-                  {filteredTeachers.length} / {teachers.length} xe / GV
-                </span>
+            {/* Thanh Tìm Kiếm & Bộ Lọc Phân Loại (Đủ cặp / Dư GV / Dư Xe) */}
+            <div className="bg-slate-50 px-4 py-3 border-b border-slate-200 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-bold text-slate-800 text-sm">
+                    Danh Sách Giáo Viên & Xe Đào Tạo
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 text-xs font-bold">
+                    {filteredTeachers.length} / {teacherVehicleCounts.all} mục
+                  </span>
+                </div>
+
+                <div className="relative w-full sm:w-80">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={teacherSearch}
+                    onChange={(e) => setTeacherSearch(e.target.value)}
+                    placeholder="Tìm theo Tên GV, Biển số xe, SĐT, Nhóm..."
+                    className="w-full pl-9 pr-8 py-2 bg-white border border-slate-300 rounded-lg text-xs placeholder:text-slate-400 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 outline-none shadow-2xs transition"
+                  />
+                  {teacherSearch && (
+                    <button
+                      onClick={() => setTeacherSearch('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      title="Xóa tìm kiếm"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="relative w-full sm:w-80">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={teacherSearch}
-                  onChange={(e) => setTeacherSearch(e.target.value)}
-                  placeholder="Tìm theo Tên GV, Biển số xe, SĐT, Nhóm..."
-                  className="w-full pl-9 pr-8 py-2 bg-white border border-slate-300 rounded-lg text-xs placeholder:text-slate-400 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 outline-none shadow-2xs transition"
-                />
-                {teacherSearch && (
+              {/* Bộ lọc nhanh theo loại bản ghi */}
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap">
+                {[
+                  { id: 'all', label: `Tất cả (${teacherVehicleCounts.all})` },
+                  { id: 'paired', label: `Đủ cặp GV + Xe (${teacherVehicleCounts.paired})` },
+                  {
+                    id: 'teacher_only',
+                    label: `👤 Dư GV — Chưa có xe (${teacherVehicleCounts.teacherOnly})`,
+                  },
+                  {
+                    id: 'vehicle_only',
+                    label: `🚗 Dư Xe — Chưa gắn GV (${teacherVehicleCounts.vehicleOnly})`,
+                  },
+                ].map((f) => (
                   <button
-                    onClick={() => setTeacherSearch('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    title="Xóa tìm kiếm"
+                    key={f.id}
+                    type="button"
+                    onClick={() => setTeacherTypeFilter(f.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 whitespace-nowrap transition cursor-pointer ${
+                      teacherTypeFilter === f.id
+                        ? 'bg-slate-900 text-white shadow-2xs'
+                        : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                    }`}
                   >
-                    <X className="w-3.5 h-3.5" />
+                    {f.label}
                   </button>
-                )}
+                ))}
               </div>
             </div>
 
@@ -1074,78 +1425,140 @@ export default function AdminDataManagerTab({
                       <td colSpan={9} className="p-8 text-center text-slate-400 font-medium">
                         {teacherSearch
                           ? `Không tìm thấy giáo viên hay xe nào khớp với "${teacherSearch}"`
-                          : 'Chưa có dữ liệu giáo viên & xe nào'}
+                          : 'Chưa có dữ liệu giáo viên & xe nào trong phân loại này'}
                       </td>
                     </tr>
                   ) : (
-                    filteredTeachers.map((t) => (
-                      <tr key={t.id} className="hover:bg-slate-50">
-                        <td className="p-3 font-bold">#{t.id}</td>
+                    filteredTeachers.map((row) => (
+                      <tr
+                        key={row.rowKey}
+                        className={
+                          row.rowType === 'vehicle_only'
+                            ? 'bg-purple-50/40 hover:bg-purple-50/80'
+                            : row.rowType === 'teacher_only'
+                            ? 'bg-indigo-50/35 hover:bg-indigo-50/75'
+                            : 'hover:bg-slate-50'
+                        }
+                      >
+                        <td className="p-3 font-bold whitespace-nowrap">
+                          {row.rowType === 'vehicle_only' ? `Xe #${row.id}` : `#${row.id}`}
+                        </td>
                         <td className="p-3 font-bold text-slate-900 whitespace-nowrap">
-                          {highlightMatch(t.full_name, teacherSearch)}
+                          {row.rowType === 'vehicle_only' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-purple-100 text-purple-900 border border-purple-300 rounded-full text-[11px] font-bold">
+                              🚗 Xe lẻ (Dư xe — Chưa gắn GV)
+                            </span>
+                          ) : (
+                            highlightMatch(row.full_name, teacherSearch)
+                          )}
                         </td>
                         <td className="p-3 text-slate-600 whitespace-nowrap">
-                          {t.phone ? highlightMatch(t.phone, teacherSearch) : '-'}
+                          {row.phone ? highlightMatch(row.phone, teacherSearch) : '-'}
                         </td>
                         <td className="p-3">
-                          {highlightMatch(t.group_name, teacherSearch)}
+                          {highlightMatch(row.group_name, teacherSearch)}
                         </td>
                         <td className="p-3 whitespace-nowrap">
-                          <span className="inline-block whitespace-nowrap px-2.5 py-0.5 bg-amber-300 font-bold rounded border border-slate-800">
-                            {t.vehicle?.license_plate
-                              ? highlightMatch(t.vehicle.license_plate, teacherSearch)
-                              : '-'}
-                          </span>
+                          {row.license_plate ? (
+                            <span className="inline-block whitespace-nowrap px-2.5 py-0.5 bg-amber-300 font-bold rounded border border-slate-800">
+                              {highlightMatch(row.license_plate, teacherSearch)}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-indigo-100 text-indigo-900 border border-indigo-300 rounded-full text-[11px] font-bold">
+                              👤 Chưa có xe riêng (Dư GV)
+                            </span>
+                          )}
                         </td>
-                    <td className="p-3 font-semibold">{t.vehicle?.vehicle_class || 'B2'}</td>
-                    <td className="p-3 font-bold">{t.vehicle?.max_quota || 5} HV</td>
-                    <td className="p-3">
-                      {t.has_business_household ? (
-                        <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold">
-                          Đã có HKD
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 bg-amber-100 text-amber-900 rounded font-bold">
-                          Chưa có HKD
-                        </span>
-                      )}
-                    </td>
-                    <td className="p-3 text-right space-x-1.5">
-                      <button
-                        onClick={() =>
-                          setTeacherForm({
-                            id: t.id,
-                            group_id: t.group_id,
-                            full_name: t.full_name,
-                            phone: t.phone || '',
-                            has_business_household: t.has_business_household,
-                            license_plate: t.vehicle?.license_plate || '',
-                            vehicle_class: t.vehicle?.vehicle_class || 'B2',
-                            max_quota: t.vehicle?.max_quota || 5,
-                          })
-                        }
-                        className="px-2.5 py-1 bg-blue-100 hover:bg-blue-200 text-blue-800 font-bold rounded"
-                      >
-                        Sửa
-                      </button>
-                      <button
-                        onClick={() => handleDeleteTeacher(t.id, t.full_name)}
-                        className="px-2.5 py-1 bg-red-100 hover:bg-red-200 text-red-700 font-bold rounded"
-                      >
-                        Xóa
-                      </button>
-                    </td>
-                  </tr>
-                )))}
-              </tbody>
-            </table>
+                        <td className="p-3 font-semibold">
+                          {row.license_plate ? row.vehicle_class || 'B2' : '-'}
+                        </td>
+                        <td className="p-3 font-bold">{row.max_quota || 5} HV</td>
+                        <td className="p-3 whitespace-nowrap">
+                          {row.rowType === 'vehicle_only' ? (
+                            <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded font-semibold">
+                              Theo nhóm ({row.has_business_household ? 'Có HKD' : 'Chưa HKD'})
+                            </span>
+                          ) : row.has_business_household ? (
+                            <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold">
+                              Đã có HKD
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 bg-amber-100 text-amber-900 rounded font-bold">
+                              Chưa có HKD
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                          {row.rowType === 'vehicle_only' ? (
+                            <>
+                              <button
+                                onClick={() => {
+                                  setTeacherForm({
+                                    id: row.id,
+                                    editingType: 'spare_vehicle',
+                                    group_id: row.group_id,
+                                    full_name: '',
+                                    phone: '',
+                                    has_business_household: row.has_business_household,
+                                    license_plate: row.license_plate,
+                                    vehicle_class: row.vehicle_class || 'B2',
+                                    max_quota: row.max_quota || 5,
+                                  });
+                                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                                }}
+                                className="px-2.5 py-1 bg-purple-100 hover:bg-purple-200 text-purple-900 font-bold rounded cursor-pointer"
+                              >
+                                Sửa / Gắn GV
+                              </button>
+                              <button
+                                onClick={() => handleDeleteSpareVehicle(row.id, row.license_plate)}
+                                className="px-2.5 py-1 bg-red-100 hover:bg-red-200 text-red-700 font-bold rounded cursor-pointer"
+                              >
+                                Xóa
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                onClick={() => {
+                                  setTeacherForm({
+                                    id: row.id,
+                                    editingType: 'teacher',
+                                    group_id: row.group_id,
+                                    full_name: row.full_name,
+                                    phone: row.phone || '',
+                                    has_business_household: row.has_business_household,
+                                    license_plate: row.license_plate || '',
+                                    vehicle_class: row.vehicle_class || 'B2',
+                                    max_quota: row.max_quota || 5,
+                                  });
+                                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                                }}
+                                className="px-2.5 py-1 bg-blue-100 hover:bg-blue-200 text-blue-800 font-bold rounded cursor-pointer"
+                              >
+                                Sửa
+                              </button>
+                              <button
+                                onClick={() => handleDeleteTeacher(row.id, row.full_name)}
+                                className="px-2.5 py-1 bg-red-100 hover:bg-red-200 text-red-700 font-bold rounded cursor-pointer"
+                              >
+                                Xóa
+                              </button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
-      </div>
-    )}
+      )}
 
       {/* BẢNG 2: SỬA NHÓM GIÁO VIÊN */}
-      {(subTab === 'all' || subTab === 'groups') && (
+      {subTab === 'groups' && (
         <div className="space-y-4">
           <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -1331,7 +1744,7 @@ export default function AdminDataManagerTab({
     )}
 
       {/* BẢNG 3: SỬA KHÓA KHAI GIẢNG */}
-      {(subTab === 'all' || subTab === 'courses') && (
+      {subTab === 'courses' && (
         <div className="space-y-4">
           <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -1342,7 +1755,7 @@ export default function AdminDataManagerTab({
               </h3>
               {renderTableExcelActions('courses', 'Bảng Khóa Khai Giảng')}
             </div>
-            <form onSubmit={handleSaveCourse} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+            <form onSubmit={handleSaveCourse} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Tên Khóa Khai Giảng *</label>
                 <input
@@ -1353,6 +1766,17 @@ export default function AdminDataManagerTab({
                   placeholder="Khóa K05..."
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
                 />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Trung Tâm Đào Tạo *</label>
+                <select
+                  value={courseForm.training_center || 'MAIN'}
+                  onChange={(e) => setCourseForm({ ...courseForm, training_center: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold bg-white"
+                >
+                  <option value="MAIN">🏫 TT Chính (1.000 HV)</option>
+                  <option value="RENTED">🏢 TT Thuê ngoài (250 HV)</option>
+                </select>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
@@ -1432,7 +1856,14 @@ export default function AdminDataManagerTab({
                   <button
                     type="button"
                     onClick={() =>
-                      setCourseForm({ id: null, course_name: '', opening_date: '', closing_date: '', notes: '' })
+                      setCourseForm({
+                        id: null,
+                        course_name: '',
+                        opening_date: '',
+                        closing_date: '',
+                        training_center: 'MAIN',
+                        notes: '',
+                      })
                     }
                     className="px-3 py-2 bg-slate-200 text-slate-700 font-bold text-xs rounded-lg"
                   >
@@ -1482,6 +1913,7 @@ export default function AdminDataManagerTab({
                   <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
                     <th className="p-3">ID</th>
                     <th className="p-3">Tên Khóa Khai Giảng</th>
+                    <th className="p-3">Trung Tâm Đào Tạo</th>
                     <th className="p-3">Ngày Khai Giảng</th>
                     <th className="p-3">Ngày Bế Giảng</th>
                     <th className="p-3">Tổng Học Viên</th>
@@ -1492,7 +1924,7 @@ export default function AdminDataManagerTab({
                 <tbody className="divide-y divide-slate-200">
                   {filteredCourses.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="p-8 text-center text-slate-400 font-medium">
+                      <td colSpan={8} className="p-8 text-center text-slate-400 font-medium">
                         {courseSearch
                           ? `Không tìm thấy khóa khai giảng nào khớp với "${courseSearch}"`
                           : 'Chưa có khóa khai giảng nào'}
@@ -1504,6 +1936,17 @@ export default function AdminDataManagerTab({
                         <td className="p-3 font-bold">#{c.id}</td>
                         <td className="p-3 font-bold text-slate-900">
                           {highlightMatch(c.course_name, courseSearch)}
+                        </td>
+                        <td className="p-3 whitespace-nowrap">
+                          {c.training_center === 'RENTED' ? (
+                            <span className="px-2.5 py-0.5 bg-purple-100 text-purple-900 border border-purple-300 rounded-full font-bold text-[11px]">
+                              🏢 TT Thuê (250 HV)
+                            </span>
+                          ) : (
+                            <span className="px-2.5 py-0.5 bg-blue-100 text-blue-900 border border-blue-300 rounded-full font-bold text-[11px]">
+                              🏫 TT Chính (1.000 HV)
+                            </span>
+                          )}
                         </td>
                         <td className="p-3 font-bold text-blue-700 whitespace-nowrap">
                           {highlightMatch(formatDateVN(c.opening_date), courseSearch)}
@@ -1521,6 +1964,7 @@ export default function AdminDataManagerTab({
                             course_name: c.course_name,
                             opening_date: formatDateVN(c.opening_date),
                             closing_date: c.closing_date ? formatDateVN(c.closing_date) : '',
+                            training_center: c.training_center || 'MAIN',
                             notes: c.notes || '',
                           })
                         }
@@ -1545,7 +1989,7 @@ export default function AdminDataManagerTab({
     )}
 
       {/* BẢNG 4: SỬA BẢN GHI LÊN KHÓA */}
-      {(subTab === 'all' || subTab === 'allocations') && (
+      {subTab === 'allocations' && (
         <div className="space-y-4">
           <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -1770,6 +2214,14 @@ export default function AdminDataManagerTab({
         </div>
       </div>
     )}
+      <ResetPasswordModal
+        user={resetPwdTargetUser}
+        onClose={() => setResetPwdTargetUser(null)}
+        onSuccess={(res) => {
+          if (res?.message) notify(res.message);
+          loadUsers();
+        }}
+      />
   </div>
 );
 }

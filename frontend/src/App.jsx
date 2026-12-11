@@ -104,7 +104,7 @@ export default function App() {
   }, [selectedCourseId, currentUser]);
 
   useEffect(() => {
-    if (currentUser) {
+    if (currentUser && !currentUser.must_change_password) {
       loadAllData(true);
     }
   }, [currentUser]);
@@ -147,6 +147,23 @@ export default function App() {
           setActiveTab('search');
         }}
       />
+    );
+  }
+
+  // Tài khoản đang dùng mật khẩu tạm do Admin cấp lại -> bắt buộc đổi mật khẩu trước khi vào hệ thống
+  if (currentUser.must_change_password) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900">
+        <ChangePasswordModal
+          isOpen={true}
+          forced={true}
+          currentUser={currentUser}
+          onLogout={handleLogout}
+          onSuccess={() => {
+            setCurrentUser((prev) => (prev ? { ...prev, must_change_password: false } : prev));
+          }}
+        />
+      </div>
     );
   }
 
@@ -209,6 +226,8 @@ export default function App() {
               groups={groups}
               teachers={teachers}
               courses={courses}
+              attentionReport={attentionReport}
+              currentUser={currentUser}
               onRefreshAll={loadAllData}
               onBackToUser={() => navigateToPortal('user')}
             />

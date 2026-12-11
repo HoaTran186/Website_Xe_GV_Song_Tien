@@ -5,6 +5,7 @@ const {
   verifyDummyPassword,
   validateUsername,
   validatePasswordStrength,
+  generateTemporaryPassword,
   findUserByUsername,
   findUserById,
   createSession,
@@ -13,7 +14,11 @@ const {
   deleteOtherUserSessions,
   cleanupExpiredSessions,
 } = require('../services/authService');
-const { recordFailedLogin, clearFailedLogin } = require('../middleware/rateLimit');
+const {
+  recordFailedLogin,
+  clearFailedLogin,
+  clearAllFailedLoginsForUsername,
+} = require('../middleware/rateLimit');
 
 function login(req, res) {
   try {
@@ -55,6 +60,7 @@ function login(req, res) {
         full_name: user.full_name,
         role: user.role,
         is_active: true,
+        must_change_password: Boolean(user.must_change_password),
       },
     });
   } catch (err) {
@@ -122,11 +128,9 @@ function changeMyPassword(req, res) {
     }
 
     const { hash, salt } = hashPassword(newPwd);
-    db.prepare('UPDATE users SET password_hash = ?, salt = ? WHERE id = ?').run(
-      hash,
-      salt,
-      Number(req.user.id)
-    );
+    db.prepare(
+      'UPDATE users SET password_hash = ?, salt = ?, must_change_password = 0 WHERE id = ?'
+    ).run(hash, salt, Number(req.user.id));
 
     // Đăng xuất tất cả các thiết bị khác để bảo vệ tài khoản ngay lập tức
     deleteOtherUserSessions(req.user.id, req.token);
@@ -146,7 +150,9 @@ function listUsers(req, res) {
     cleanupExpiredSessions(db);
     const users = db
       .prepare(
-        `SELECT u.id, u.username, u.full_name, u.role, COALESCE(u.is_active, 1) AS is_active,
+        `SELECT u.id, u.username, u.full_name, u.role,
+                COALESCE(u.is_active, 1) AS is_active,
+                COALESCE(u.must_change_password, 0) AS must_change_password,
                 u.created_at,
                 (SELECT COUNT(*) FROM user_sessions s
                  WHERE s.user_id = u.id AND s.expires_at > datetime('now')) AS active_sessions
@@ -159,6 +165,7 @@ function listUsers(req, res) {
       users.map((u) => ({
         ...u,
         is_active: Boolean(u.is_active),
+        must_change_password: Boolean(u.must_change_password),
         active_sessions: Number(u.active_sessions || 0),
       }))
     );
@@ -248,9 +255,10 @@ function updateUser(req, res) {
       const { hash, salt } = hashPassword(String(password));
       db.prepare(
         `UPDATE users
-         SET full_name = ?, role = ?, is_active = ?, password_hash = ?, salt = ?
+         SET full_name = ?, role = ?, is_active = ?, password_hash = ?, salt = ?, must_change_password = 0
          WHERE id = ?`
       ).run(targetFullName, targetRole, targetActive, hash, salt, targetId);
+      clearAllFailedLoginsForUsername(existing.username);
     } else {
       db.prepare(
         `UPDATE users
@@ -272,6 +280,61 @@ function updateUser(req, res) {
 
     const updated = findUserById(targetId);
     res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
+function resetUserPassword(req, res) {
+  try {
+    const db = getDb();
+    const targetId = Number(req.params.id);
+    const { new_password, must_change_password = true } = req.body || {};
+
+    if (targetId === Number(req.user.id)) {
+      return res.status(400).json({
+        error: 'Vui lòng dùng nút "Đổi Mật Khẩu" trên thanh điều hướng để đổi mật khẩu của chính bạn.',
+      });
+    }
+
+    const existing = findUserById(targetId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Tài khoản không tồn tại.' });
+    }
+
+    const customPwd = String(new_password || '').trim();
+    let finalPassword;
+
+    if (customPwd) {
+      const strength = validatePasswordStrength(customPwd);
+      if (!strength.valid) {
+        return res.status(400).json({ error: strength.error });
+      }
+      finalPassword = customPwd;
+    } else {
+      finalPassword = generateTemporaryPassword();
+    }
+
+    const requireChange = Boolean(must_change_password) ? 1 : 0;
+    const { hash, salt } = hashPassword(finalPassword);
+
+    db.prepare(
+      `UPDATE users
+       SET password_hash = ?, salt = ?, must_change_password = ?
+       WHERE id = ?`
+    ).run(hash, salt, requireChange, targetId);
+
+    // Thu hồi mọi phiên cũ & gỡ khóa chống brute-force để nhân viên đăng nhập được ngay bằng MK mới
+    deleteAllUserSessions(targetId);
+    clearAllFailedLoginsForUsername(existing.username);
+
+    const updated = findUserById(targetId);
+    res.json({
+      user: updated,
+      temporary_password: finalPassword,
+      must_change_password: Boolean(requireChange),
+      message: `Đã cấp lại mật khẩu mới cho tài khoản "${existing.username}" và đăng xuất mọi phiên cũ.`,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -331,6 +394,7 @@ module.exports = {
   listUsers,
   createUser,
   updateUser,
+  resetUserPassword,
   revokeUserSessions,
   deleteUser,
 };

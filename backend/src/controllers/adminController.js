@@ -1,6 +1,7 @@
 const { getDb, normalizePlate } = require('../db/database');
 const { runSeed } = require('../db/seed');
 const { addDays } = require('../services/quotaService');
+const { normalizeTrainingCenter, validateCenterCapacity } = require('../services/capacityService');
 
 function parseBooleanHKD(val) {
   if (val === true || val === 1 || val === '1') return 1;
@@ -298,6 +299,11 @@ function importByTable(req, res) {
         const rawDate =
           r.opening_date ?? r['Ngày khai giảng'] ?? r['Ngày'] ?? '';
         const openingDate = normalizeDateStr(rawDate);
+        const rawClosing = r.closing_date ?? r['Ngày bế giảng'] ?? '';
+        const closingDate = normalizeDateStr(rawClosing);
+        const trainingCenter = normalizeTrainingCenter(
+          r.training_center ?? r['Trung tâm đào tạo'] ?? r['Trung tâm'] ?? r['Cơ sở'] ?? 'MAIN'
+        );
         const notes = String(r.notes ?? r['Ghi chú'] ?? '').trim();
 
         if (!courseName && !openingDate) continue;
@@ -308,18 +314,30 @@ function importByTable(req, res) {
 
         const finalName = courseName || `Khóa ngày ${openingDate}`;
         const existing = db
-          .prepare('SELECT * FROM opening_courses WHERE opening_date = ?')
-          .get(openingDate);
+          .prepare(
+            `SELECT * FROM opening_courses
+             WHERE LOWER(course_name) = LOWER(?) AND opening_date = ? AND COALESCE(training_center, 'MAIN') = ?`
+          )
+          .get(finalName, openingDate, trainingCenter);
 
         if (existing) {
           db.prepare(
-            `UPDATE opening_courses SET course_name = ?, notes = ? WHERE id = ?`
-          ).run(finalName, notes || existing.notes, existing.id);
+            `UPDATE opening_courses
+             SET course_name = ?, closing_date = ?, training_center = ?, notes = ?
+             WHERE id = ?`
+          ).run(
+            finalName,
+            closingDate || existing.closing_date || '',
+            trainingCenter,
+            notes || existing.notes,
+            existing.id
+          );
           updated += 1;
         } else {
           db.prepare(
-            `INSERT INTO opening_courses (course_name, opening_date, notes) VALUES (?, ?, ?)`
-          ).run(finalName, openingDate, notes);
+            `INSERT INTO opening_courses (course_name, opening_date, closing_date, training_center, notes)
+             VALUES (?, ?, ?, ?, ?)`
+          ).run(finalName, openingDate, closingDate, trainingCenter, notes);
           created += 1;
         }
       }
@@ -414,6 +432,18 @@ function importByTable(req, res) {
           errors.push(
             `Dòng ${i + 1}: Không tìm thấy Giáo viên/Xe (${plate || teacherName})`
           );
+          continue;
+        }
+
+        const capCheck = validateCenterCapacity({
+          db,
+          trainingCenter: course.training_center || 'MAIN',
+          openingDate: course.opening_date,
+          closingDate: course.closing_date || '',
+          requestedStudents: studentCount,
+        });
+        if (!capCheck.valid) {
+          errors.push(`Dòng ${i + 1}: ${capCheck.error}`);
           continue;
         }
 

@@ -8,6 +8,13 @@ const {
   calculateTeacherQuotaStatus,
   validateAllocationRequest,
 } = require('../services/quotaService');
+const {
+  normalizeTrainingCenter,
+  getCenterMeta,
+  buildTrainingCapacityReport,
+  validateCenterCapacity,
+  validateCourseUpdateCapacity,
+} = require('../services/capacityService');
 
 function listCourses(req, res) {
   try {
@@ -41,9 +48,15 @@ function listCourses(req, res) {
       const totalStudents = courseAllocs.reduce((sum, a) => sum + Number(a.student_count), 0);
       const groupSet = new Set(courseAllocs.map((a) => a.group_id));
 
+      const centerMeta = getCenterMeta(course.training_center);
+
       return {
         ...course,
         closing_date: course.closing_date || '',
+        training_center: centerMeta.key,
+        training_center_label: centerMeta.label,
+        training_center_short: centerMeta.short_label,
+        training_center_max_capacity: centerMeta.max_capacity,
         course_class: detectCourseClass(course.course_name),
         total_students: totalStudents,
         participating_groups_count: groupSet.size,
@@ -65,10 +78,12 @@ function listCourses(req, res) {
 function createCourse(req, res) {
   try {
     const db = getDb();
-    const { course_name, opening_date, closing_date, notes } = req.body;
+    const { course_name, opening_date, closing_date, training_center, notes } = req.body;
     const trimmedName = String(course_name || '').trim();
     const trimmedDate = toISODate(opening_date);
     const trimmedClosingDate = closing_date ? toISODate(closing_date) : '';
+    const centerKey = normalizeTrainingCenter(training_center);
+    const centerMeta = getCenterMeta(centerKey);
 
     if (!trimmedName || !trimmedDate) {
       return res
@@ -76,26 +91,41 @@ function createCourse(req, res) {
         .json({ error: 'Vui lòng nhập Tên khóa và Ngày khai giảng (dd/mm/yyyy).' });
     }
 
+    if (trimmedClosingDate && trimmedClosingDate < trimmedDate) {
+      return res.status(400).json({
+        error: 'Ngày bế giảng không được nhỏ hơn Ngày khai giảng.',
+      });
+    }
+
     const existing = db
-      .prepare('SELECT * FROM opening_courses WHERE opening_date = ?')
-      .get(trimmedDate);
+      .prepare(
+        `SELECT * FROM opening_courses
+         WHERE LOWER(course_name) = LOWER(?) AND opening_date = ? AND COALESCE(training_center, 'MAIN') = ?`
+      )
+      .get(trimmedName, trimmedDate, centerKey);
     if (existing) {
       return res.status(400).json({
-        error: `Đã có khóa khai giảng "${existing.course_name}" vào ngày ${formatDateVN(trimmedDate)}.`,
+        error: `Đã có khóa "${existing.course_name}" ngày ${formatDateVN(trimmedDate)} tại ${centerMeta.label}.`,
       });
     }
 
     const info = db
       .prepare(
-        `INSERT INTO opening_courses (course_name, opening_date, closing_date, notes)
-         VALUES (?, ?, ?, ?)`
+        `INSERT INTO opening_courses (course_name, opening_date, closing_date, training_center, notes)
+         VALUES (?, ?, ?, ?, ?)`
       )
-      .run(trimmedName, trimmedDate, trimmedClosingDate, notes || '');
+      .run(trimmedName, trimmedDate, trimmedClosingDate, centerKey, notes || '');
 
     const created = db
       .prepare('SELECT * FROM opening_courses WHERE id = ?')
       .get(info.lastInsertRowid);
-    res.status(201).json(created);
+    res.status(201).json({
+      ...created,
+      training_center: centerMeta.key,
+      training_center_label: centerMeta.label,
+      training_center_short: centerMeta.short_label,
+      training_center_max_capacity: centerMeta.max_capacity,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -108,6 +138,7 @@ function listAllocations(req, res) {
 
     let query = `
       SELECT ca.*, oc.course_name, oc.opening_date,
+             COALESCE(NULLIF(oc.training_center, ''), 'MAIN') AS training_center,
              COALESCE(NULLIF(ca.closing_date, ''), oc.closing_date, '') AS closing_date,
              t.full_name AS teacher_name, t.has_business_household AS teacher_has_hkd,
              t.group_id AS teacher_group_id, tg_teacher.name AS teacher_group_name,
@@ -299,6 +330,25 @@ function createAllocation(req, res) {
       });
     }
 
+    // 2.5. Kiểm tra CHẶN CỨNG lưu lượng đào tạo theo Thông tư (Tách riêng TT Chính: 1.000 HV | TT Thuê: 250 HV)
+    const finalClosingDatePreview = closing_date
+      ? toISODate(closing_date)
+      : course.closing_date || '';
+    const capacityCheck = validateCenterCapacity({
+      db,
+      trainingCenter: course.training_center || 'MAIN',
+      openingDate: course.opening_date,
+      closingDate: finalClosingDatePreview,
+      requestedStudents: Number(student_count),
+    });
+    if (!capacityCheck.valid) {
+      return res.status(400).json({
+        error: capacityCheck.error,
+        code: 'CAPACITY_LIMIT_EXCEEDED',
+        capacity_status: capacityCheck,
+      });
+    }
+
     const { quotaStatus } = teacherValidation;
 
     // 3. Kiểm tra cảnh báo Hộ Kinh Doanh (của Giáo viên và của Nhóm đứng tên lên khóa)
@@ -419,7 +469,7 @@ function updateCourse(req, res) {
   try {
     const db = getDb();
     const { id } = req.params;
-    const { course_name, opening_date, closing_date, notes } = req.body;
+    const { course_name, opening_date, closing_date, training_center, notes } = req.body;
     const existing = db.prepare('SELECT * FROM opening_courses WHERE id = ?').get(Number(id));
     if (!existing) {
       return res.status(404).json({ error: 'Không tìm thấy khóa khai giảng.' });
@@ -433,13 +483,35 @@ function updateCourse(req, res) {
           ? toISODate(closing_date)
           : ''
         : existing.closing_date || '';
+    const nextCenter =
+      training_center !== undefined
+        ? normalizeTrainingCenter(training_center)
+        : normalizeTrainingCenter(existing.training_center);
     const nextNotes = String(notes ?? existing.notes).trim();
+
+    if (nextClosingDate && nextClosingDate < nextDate) {
+      return res.status(400).json({
+        error: 'Ngày bế giảng không được nhỏ hơn Ngày khai giảng.',
+      });
+    }
+
+    // Kiểm tra lưu lượng 1.000 / 250 nếu đổi trung tâm hoặc đổi khoảng ngày khóa
+    const capCheck = validateCourseUpdateCapacity({
+      db,
+      courseId: Number(id),
+      nextTrainingCenter: nextCenter,
+      nextOpeningDate: nextDate,
+      nextClosingDate,
+    });
+    if (!capCheck.valid) {
+      return res.status(400).json({ error: capCheck.error, code: 'CAPACITY_LIMIT_EXCEEDED' });
+    }
 
     db.prepare(
       `UPDATE opening_courses
-       SET course_name = ?, opening_date = ?, closing_date = ?, notes = ?
+       SET course_name = ?, opening_date = ?, closing_date = ?, training_center = ?, notes = ?
        WHERE id = ?`
-    ).run(nextName, nextDate, nextClosingDate, nextNotes, Number(id));
+    ).run(nextName, nextDate, nextClosingDate, nextCenter, nextNotes, Number(id));
 
     if (nextDate !== existing.opening_date) {
       db.prepare(
@@ -450,7 +522,14 @@ function updateCourse(req, res) {
     }
 
     const updated = db.prepare('SELECT * FROM opening_courses WHERE id = ?').get(Number(id));
-    res.json(updated);
+    const centerMeta = getCenterMeta(updated.training_center);
+    res.json({
+      ...updated,
+      training_center: centerMeta.key,
+      training_center_label: centerMeta.label,
+      training_center_short: centerMeta.short_label,
+      training_center_max_capacity: centerMeta.max_capacity,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -570,6 +649,24 @@ function updateAllocation(req, res) {
       return res.status(400).json({ error: vehicleCheck.error });
     }
 
+    // Kiểm tra CHẶN CỨNG lưu lượng 1.000 (TT Chính) / 250 (TT Thuê) khi Admin cập nhật bản ghi
+    const effectiveClosing = targetClosingDate || course.closing_date || '';
+    const capacityCheck = validateCenterCapacity({
+      db,
+      trainingCenter: course.training_center || 'MAIN',
+      openingDate: course.opening_date,
+      closingDate: effectiveClosing,
+      requestedStudents: targetCount,
+      excludeAllocationId: Number(id),
+    });
+    if (!capacityCheck.valid) {
+      return res.status(400).json({
+        error: capacityCheck.error,
+        code: 'CAPACITY_LIMIT_EXCEEDED',
+        capacity_status: capacityCheck,
+      });
+    }
+
     const hasHKDWarning =
       !teacher.has_business_household || !teacher.group_has_business_household ? 1 : 0;
 
@@ -610,6 +707,17 @@ function deleteAllocation(req, res) {
   }
 }
 
+function getTrainingCapacity(req, res) {
+  try {
+    const db = getDb();
+    const rawDate = req.query.date ? toISODate(req.query.date) : null;
+    const report = buildTrainingCapacityReport(db, rawDate);
+    res.json(report);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
 module.exports = {
   listCourses,
   createCourse,
@@ -619,4 +727,5 @@ module.exports = {
   createAllocation,
   updateAllocation,
   deleteAllocation,
+  getTrainingCapacity,
 };

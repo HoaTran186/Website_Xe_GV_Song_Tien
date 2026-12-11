@@ -87,6 +87,17 @@ function clearFailedLogin(req, username) {
   }
 }
 
+function clearAllFailedLoginsForUsername(username) {
+  const clean = String(username || '').trim().toLowerCase();
+  if (!clean) return;
+  const suffix = `:${clean}`;
+  for (const key of accountAttempts.keys()) {
+    if (key.endsWith(suffix)) {
+      accountAttempts.delete(key);
+    }
+  }
+}
+
 function resetRateLimitStore() {
   accountAttempts.clear();
   ipAttempts.clear();
@@ -96,6 +107,7 @@ module.exports = {
   checkLoginRateLimit,
   recordFailedLogin,
   clearFailedLogin,
+  clearAllFailedLoginsForUsername,
   resetRateLimitStore,
   MAX_ATTEMPTS_PER_ACCOUNT,
   MAX_ATTEMPTS_PER_IP,

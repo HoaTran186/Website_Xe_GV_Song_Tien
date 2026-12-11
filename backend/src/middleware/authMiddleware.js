@@ -45,9 +45,20 @@ function requireAdmin(req, res, next) {
   });
 }
 
+function requirePasswordReady(req, res, next) {
+  if (req.user && req.user.must_change_password) {
+    return res.status(403).json({
+      code: 'PASSWORD_CHANGE_REQUIRED',
+      error: 'Bạn đang sử dụng mật khẩu tạm do Admin cấp lại. Vui lòng đổi sang mật khẩu riêng trước khi tiếp tục.',
+    });
+  }
+  next();
+}
+
 module.exports = {
   extractToken,
   authenticate,
   requireAuth,
   requireAdmin,
+  requirePasswordReady,
 };

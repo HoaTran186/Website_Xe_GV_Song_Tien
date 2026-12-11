@@ -109,6 +109,51 @@ function createStandaloneVehicle(req, res) {
   }
 }
 
+function updateVehicle(req, res) {
+  try {
+    const db = getDb();
+    const { id } = req.params;
+    const { group_id, license_plate, vehicle_class, max_quota, teacher_id } = req.body;
+
+    const existing = db.prepare('SELECT * FROM vehicles WHERE id = ?').get(Number(id));
+    if (!existing) {
+      return res.status(404).json({ error: 'Không tìm thấy xe đào tạo.' });
+    }
+
+    const nextPlate = String(license_plate ?? existing.license_plate).trim();
+    if (!nextPlate) {
+      return res.status(400).json({ error: 'Vui lòng nhập biển số xe.' });
+    }
+
+    const nextNormPlate = normalizePlate(nextPlate);
+    const conflict = db
+      .prepare('SELECT id, license_plate FROM vehicles WHERE normalized_plate = ? AND id != ?')
+      .get(nextNormPlate, Number(id));
+    if (conflict) {
+      return res.status(400).json({
+        error: `Biển số xe "${nextPlate}" đã tồn tại trong hệ thống.`,
+      });
+    }
+
+    const nextGroupId = group_id !== undefined ? Number(group_id) : existing.group_id;
+    const nextClass = String(vehicle_class ?? existing.vehicle_class ?? 'B2').trim() || 'B2';
+    const nextQuota = Number(max_quota ?? existing.max_quota ?? 5) || 5;
+    const nextTeacherId =
+      teacher_id !== undefined ? (teacher_id ? Number(teacher_id) : null) : existing.teacher_id;
+
+    db.prepare(
+      `UPDATE vehicles
+       SET group_id = ?, teacher_id = ?, license_plate = ?, normalized_plate = ?, vehicle_class = ?, max_quota = ?
+       WHERE id = ?`
+    ).run(nextGroupId, nextTeacherId, nextPlate, nextNormPlate, nextClass, nextQuota, Number(id));
+
+    const updated = db.prepare('SELECT * FROM vehicles WHERE id = ?').get(Number(id));
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+}
+
 function deleteVehicle(req, res) {
   try {
     const db = getDb();
@@ -234,6 +279,7 @@ function searchVehiclesByPlate(req, res) {
 module.exports = {
   listAllVehicles,
   createStandaloneVehicle,
+  updateVehicle,
   deleteVehicle,
   searchVehiclesByPlate,
 };

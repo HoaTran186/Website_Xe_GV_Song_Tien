@@ -6,6 +6,7 @@ export default function LoginPage({ onLoginSuccess }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showForgotHelp, setShowForgotHelp] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
 
@@ -93,9 +94,18 @@ export default function LoginPage({ onLoginSuccess }) {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Mật Khẩu
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-bold text-slate-700">
+                  Mật Khẩu
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowForgotHelp((v) => !v)}
+                  className="text-xs font-semibold text-blue-700 hover:text-blue-900 hover:underline cursor-pointer"
+                >
+                  Quên mật khẩu?
+                </button>
+              </div>
               <div className="relative flex items-center">
                 <input
                   type={showPassword ? 'text' : 'password'}
@@ -117,6 +127,12 @@ export default function LoginPage({ onLoginSuccess }) {
                 </button>
               </div>
             </div>
+
+            {showForgotHelp && (
+              <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-950 leading-relaxed">
+                <strong>Hướng dẫn lấy lại mật khẩu:</strong> Vì bảo mật nội bộ, bạn vui lòng liên hệ trực tiếp <strong>Quản Trị Viên (Admin)</strong> của trung tâm để được cấp lại mật khẩu mới.
+              </div>
+            )}
 
             <button
               type="submit"

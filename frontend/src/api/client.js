@@ -52,6 +52,8 @@ export const api = {
   createUser: (body) => request('/admin/users', { method: 'POST', body: JSON.stringify(body) }),
   updateUser: (id, body) =>
     request(`/admin/users/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  resetUserPassword: (id, body = {}) =>
+    request(`/admin/users/${id}/reset-password`, { method: 'POST', body: JSON.stringify(body) }),
   revokeUserSessions: (id) =>
     request(`/admin/users/${id}/revoke-sessions`, { method: 'POST' }),
   deleteUser: (id) => request(`/admin/users/${id}`, { method: 'DELETE' }),
@@ -65,6 +67,8 @@ export const api = {
   deleteGroup: (id) => request(`/groups/${id}`, { method: 'DELETE' }),
 
   getAttentionGroups: () => request('/dashboard/attention-groups'),
+  getTrainingCapacity: (date) =>
+    request(`/dashboard/training-capacity${date ? `?date=${encodeURIComponent(date)}` : ''}`),
 
   // Teachers
   getTeachers: ({ groupId, referenceDate } = {}) => {
@@ -89,6 +93,8 @@ export const api = {
   getVehicles: (referenceDate) =>
     request(`/vehicles${referenceDate ? `?referenceDate=${encodeURIComponent(referenceDate)}` : ''}`),
   createVehicle: (body) => request('/vehicles', { method: 'POST', body: JSON.stringify(body) }),
+  updateVehicle: (id, body) =>
+    request(`/vehicles/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteVehicle: (id) => request(`/vehicles/${id}`, { method: 'DELETE' }),
 
   // Courses

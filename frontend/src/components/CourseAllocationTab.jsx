@@ -30,6 +30,7 @@ export default function CourseAllocationTab({
   const [groupsWithQuota, setGroupsWithQuota] = useState([]);
   const [teachersWithQuota, setTeachersWithQuota] = useState([]);
   const [vehiclesWithQuota, setVehiclesWithQuota] = useState([]);
+  const [capacityOnDate, setCapacityOnDate] = useState(null);
 
   // Mặc định chỉ hiển thị các Giáo viên & Xe ĐƯỢC PHÉP LÊN KHÓA vào ngày khai giảng đang chọn và ĐÚNG HẠNG KHÓA
   const [onlyShowEligibleOnDate, setOnlyShowEligibleOnDate] = useState(true);
@@ -39,6 +40,7 @@ export default function CourseAllocationTab({
   const [newCourseName, setNewCourseName] = useState('');
   const [newOpeningDate, setNewOpeningDate] = useState('');
   const [newClosingDate, setNewClosingDate] = useState('');
+  const [newTrainingCenter, setNewTrainingCenter] = useState('MAIN');
   const [newCourseNotes, setNewCourseNotes] = useState('');
 
   // Form lên khóa (hỗ trợ mượn Giáo viên hoặc mượn Xe từ nhóm khác)
@@ -70,14 +72,16 @@ export default function CourseAllocationTab({
 
   const loadQuotaForCourseDate = async (dateStr) => {
     try {
-      const [gList, tList, vList] = await Promise.all([
+      const [gList, tList, vList, capReport] = await Promise.all([
         api.getGroups(dateStr),
         api.getTeachers({ referenceDate: dateStr }),
         api.getVehicles(dateStr),
+        api.getTrainingCapacity(dateStr || undefined),
       ]);
       setGroupsWithQuota(gList);
       setTeachersWithQuota(tList);
       setVehiclesWithQuota(vList);
+      setCapacityOnDate(capReport);
 
       if (!allocatingGroupId && gList.length > 0) {
         const firstGroupWithTeacher =
@@ -258,18 +262,24 @@ export default function CourseAllocationTab({
         course_name: newCourseName,
         opening_date: newOpeningDate,
         closing_date: newClosingDate,
+        training_center: newTrainingCenter,
         notes: newCourseNotes,
       });
       setNewCourseName('');
       setNewOpeningDate('');
       setNewClosingDate('');
+      setNewTrainingCenter('MAIN');
       setNewCourseNotes('');
       await onRefreshAll();
       setSelectedCourseId(created.id);
       const autoClass = detectCourseClass(created.course_name);
+      const centerText =
+        created.training_center === 'RENTED'
+          ? 'Trung tâm thuê ngoài (250 HV)'
+          : 'Trung tâm chính (1.000 HV)';
       setFeedback(
-        `Đã tạo khóa khai giảng "${created.course_name}" (Ngày ${formatDateVN(created.opening_date)}${
-          autoClass ? ` — Tự động nhận diện Hạng ${autoClass}` : ''
+        `Đã tạo khóa khai giảng "${created.course_name}" — ${centerText} (Ngày ${formatDateVN(created.opening_date)}${
+          autoClass ? ` • Tự động nhận diện Hạng ${autoClass}` : ''
         })!`
       );
     } catch (err) {
@@ -360,6 +370,17 @@ export default function CourseAllocationTab({
                 <h2 className="text-xl font-black text-slate-900 tracking-tight">
                   {activeCourse.course_name}
                 </h2>
+                <span
+                  className={`px-2.5 py-0.5 font-black text-xs rounded-full border ${
+                    activeCourse.training_center === 'RENTED'
+                      ? 'bg-purple-100 text-purple-900 border-purple-300'
+                      : 'bg-blue-100 text-blue-900 border-blue-300'
+                  }`}
+                >
+                  {activeCourse.training_center === 'RENTED'
+                    ? '🏢 Trung Tâm Thuê Ngoài (250 HV)'
+                    : '🏫 Trung Tâm Chính (1.000 HV)'}
+                </span>
                 {detectedCourseClass && (
                   <span className="px-3 py-0.5 bg-amber-400 text-slate-950 font-black text-xs rounded-full border border-slate-900 shadow-2xs">
                     Hạng {detectedCourseClass} ({getCoursePatternLabel(detectedCourseClass)})
@@ -417,6 +438,86 @@ export default function CourseAllocationTab({
               </div>
             </div>
           </div>
+
+          {/* Thanh đo lưu lượng đào tạo tách riêng 2 trung tâm tính đến ngày khai giảng khóa đang chọn */}
+          {capacityOnDate?.centers && (
+            <div className="mt-4 pt-3.5 border-t border-blue-200/60 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              {['MAIN', 'RENTED'].map((cKey) => {
+                const cap = capacityOnDate.centers[cKey];
+                const isThisCourseCenter =
+                  (activeCourse.training_center || 'MAIN') === cKey;
+                const willExceed =
+                  isThisCourseCenter &&
+                  cap.active_students + Number(studentCount || 0) > cap.max_capacity;
+
+                return (
+                  <div
+                    key={cKey}
+                    className={`p-2.5 rounded-xl border transition ${
+                      willExceed
+                        ? 'bg-red-50 border-red-400 ring-1 ring-red-300'
+                        : isThisCourseCenter
+                        ? cKey === 'RENTED'
+                          ? 'bg-purple-50/90 border-purple-400 shadow-2xs'
+                          : 'bg-blue-50/90 border-blue-400 shadow-2xs'
+                        : 'bg-white/80 border-slate-200 opacity-85'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            cKey === 'RENTED' ? 'bg-purple-600' : 'bg-blue-600'
+                          }`}
+                        />
+                        {cap.label}
+                        {isThisCourseCenter && (
+                          <span className="text-[10px] px-1.5 py-0.2 bg-amber-300 text-slate-950 font-black rounded">
+                            Khóa này
+                          </span>
+                        )}
+                      </span>
+                      <span
+                        className={`font-black ${
+                          willExceed || cap.is_over_limit
+                            ? 'text-red-700'
+                            : 'text-slate-900'
+                        }`}
+                      >
+                        {cap.active_students} / {cap.max_capacity.toLocaleString('vi-VN')} HV
+                      </span>
+                    </div>
+                    <div className="w-full h-2 bg-white border border-slate-200 rounded-full overflow-hidden">
+                      <div
+                        style={{ width: `${Math.min(100, cap.utilization_percent)}%` }}
+                        className={`h-full rounded-full ${
+                          willExceed || cap.is_over_limit
+                            ? 'bg-red-600'
+                            : cKey === 'RENTED'
+                            ? 'bg-purple-600'
+                            : 'bg-blue-600'
+                        }`}
+                      />
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-[11px] text-slate-600">
+                      <span>Tại ngày {formatDateVN(activeCourse.opening_date)}</span>
+                      <span
+                        className={
+                          willExceed
+                            ? 'font-bold text-red-700'
+                            : 'font-bold text-emerald-700'
+                        }
+                      >
+                        {willExceed
+                          ? `⛔ Vượt mức! Chỉ còn ${cap.remaining_capacity} HV`
+                          : `Còn trống: ${cap.remaining_capacity} HV`}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           {/* Chi tiết học viên phân bổ theo từng nhóm giáo viên */}
           {activeCourse.allocations && activeCourse.allocations.length > 0 && (
@@ -514,7 +615,8 @@ export default function CourseAllocationTab({
                     return (
                       <option key={c.id} value={c.id}>
                         {formatDateVN(c.opening_date)} — {c.course_name}{' '}
-                        {cClass ? `[${cClass}]` : ''} ({c.total_students || 0} HV)
+                        [{c.training_center === 'RENTED' ? 'TT Thuê 250' : 'TT Chính 1000'}]
+                        {cClass ? ` [${cClass}]` : ''} ({c.total_students || 0} HV)
                       </option>
                     );
                   })}
@@ -895,6 +997,20 @@ export default function CourseAllocationTab({
                   />
                 </div>
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Thuộc Trung Tâm Đào Tạo (Tách Riêng Lưu Lượng Thông Tư) *
+              </label>
+              <select
+                value={newTrainingCenter}
+                onChange={(e) => setNewTrainingCenter(e.target.value)}
+                className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-bold bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              >
+                <option value="MAIN">🏫 Trung tâm chính — Sông Tiền (Giới hạn 1.000 HV)</option>
+                <option value="RENTED">🏢 Trung tâm thuê ngoài (Giới hạn 250 HV)</option>
+              </select>
             </div>
 
             <div>

@@ -257,3 +257,104 @@ test('Đăng nhập hợp lệ, mã hóa SHA-256 token trong CSDL, phân quyền
   });
   assert.equal(expiredCheck.status, 401);
 });
+
+test('Quy trình Admin cấp lại mật khẩu khi nhân viên quên mật khẩu (tự tạo MK tạm, gỡ khóa brute-force, bắt buộc đổi MK)', async () => {
+  // 1. Admin đăng nhập và tạo 1 tài khoản nhân viên
+  const adminLogin = await apiFetch('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username: 'boss_st', password: 'BossStrong2026!' }),
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminToken = adminLogin.json.token;
+
+  const created = await apiFetch('/api/admin/users', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${adminToken}` },
+    body: JSON.stringify({
+      username: 'quenmk_user',
+      password: 'OldPassword2026',
+      full_name: 'Nhân Viên Quên MK',
+      role: 'user',
+    }),
+  });
+  assert.equal(created.status, 201);
+  const userId = created.json.id;
+
+  // Nhân viên đang có 1 phiên cũ mở sẵn
+  const oldSessionLogin = await apiFetch('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username: 'quenmk_user', password: 'OldPassword2026' }),
+  });
+  const oldToken = oldSessionLogin.json.token;
+
+  // 2. Nhân viên quên mật khẩu nên thử sai 5 lần -> bị khóa brute-force (429)
+  for (let i = 0; i < 5; i++) {
+    const r = await apiFetch('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'quenmk_user', password: `GuessWrong${i}` }),
+    });
+    assert.equal(r.status, 401);
+  }
+  const lockedOut = await apiFetch('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username: 'quenmk_user', password: 'OldPassword2026' }),
+  });
+  assert.equal(lockedOut.status, 429);
+
+  // Nhân viên thường không có quyền gọi API cấp lại mật khẩu (403)
+  const unauthorizedReset = await apiFetch(`/api/admin/users/${userId}/reset-password`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${oldToken}` },
+    body: JSON.stringify({}),
+  });
+  assert.equal(unauthorizedReset.status, 403);
+
+  // 3. Admin bấm "Cấp lại mật khẩu" (tự động tạo MK tạm, bắt buộc đổi lần đầu)
+  const resetRes = await apiFetch(`/api/admin/users/${userId}/reset-password`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${adminToken}` },
+    body: JSON.stringify({ must_change_password: true }),
+  });
+  assert.equal(resetRes.status, 200);
+  const tempPassword = resetRes.json.temporary_password;
+  assert.ok(tempPassword && tempPassword.length >= 8);
+  assert.equal(resetRes.json.must_change_password, true);
+
+  // Phiên cũ bị thu hồi ngay lập tức
+  const oldSessionCheck = await apiFetch('/api/auth/me', {
+    headers: { Authorization: `Bearer ${oldToken}` },
+  });
+  assert.equal(oldSessionCheck.status, 401);
+
+  // 4. Nhân viên đăng nhập lại NGAY LẬP TỨC bằng mật khẩu tạm (đã được gỡ khóa brute-force)
+  const tempLogin = await apiFetch('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username: 'quenmk_user', password: tempPassword }),
+  });
+  assert.equal(tempLogin.status, 200);
+  assert.equal(tempLogin.json.user.must_change_password, true);
+  const tempToken = tempLogin.json.token;
+
+  // Chưa đổi MK tạm -> bị chặn truy cập dữ liệu nghiệp vụ (403 PASSWORD_CHANGE_REQUIRED)
+  const blockedData = await apiFetch('/api/vehicles/search', {
+    headers: { Authorization: `Bearer ${tempToken}` },
+  });
+  assert.equal(blockedData.status, 403);
+  assert.equal(blockedData.json.code, 'PASSWORD_CHANGE_REQUIRED');
+
+  // 5. Nhân viên đổi sang mật khẩu riêng -> mở khóa truy cập bình thường
+  const finishChange = await apiFetch('/api/auth/change-password', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${tempToken}` },
+    body: JSON.stringify({
+      current_password: tempPassword,
+      new_password: 'MyPrivatePass2027',
+    }),
+  });
+  assert.equal(finishChange.status, 200);
+
+  const allowedData = await apiFetch('/api/vehicles/search', {
+    headers: { Authorization: `Bearer ${tempToken}` },
+  });
+  assert.equal(allowedData.status, 200);
+});

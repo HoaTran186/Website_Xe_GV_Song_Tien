@@ -5,7 +5,7 @@ const courseController = require('../controllers/courseController');
 const vehicleController = require('../controllers/vehicleController');
 const adminController = require('../controllers/adminController');
 const authController = require('../controllers/authController');
-const { requireAuth, requireAdmin } = require('../middleware/authMiddleware');
+const { requireAuth, requireAdmin, requirePasswordReady } = require('../middleware/authMiddleware');
 const { checkLoginRateLimit } = require('../middleware/rateLimit');
 
 const router = express.Router();
@@ -23,10 +23,14 @@ router.get('/auth/me', authController.getMe);
 router.post('/auth/logout', authController.logout);
 router.post('/auth/change-password', authController.changeMyPassword);
 
+// Nếu tài khoản đang dùng mật khẩu tạm do Admin cấp lại -> bắt buộc đổi mật khẩu trước khi truy cập dữ liệu
+router.use(requirePasswordReady);
+
 // ================= 1. QUẢN TRỊ TÀI KHOẢN (CHỈ ADMIN) =================
 router.get('/admin/users', requireAdmin, authController.listUsers);
 router.post('/admin/users', requireAdmin, authController.createUser);
 router.put('/admin/users/:id', requireAdmin, authController.updateUser);
+router.post('/admin/users/:id/reset-password', requireAdmin, authController.resetUserPassword);
 router.post('/admin/users/:id/revoke-sessions', requireAdmin, authController.revokeUserSessions);
 router.delete('/admin/users/:id', requireAdmin, authController.deleteUser);
 
@@ -43,6 +47,7 @@ router.post('/groups', groupController.createGroup);
 router.put('/groups/:id', groupController.updateGroup);
 router.delete('/groups/:id', groupController.deleteGroup);
 router.get('/dashboard/attention-groups', groupController.listAttentionGroups);
+router.get('/dashboard/training-capacity', courseController.getTrainingCapacity);
 
 // 3.2. Giáo viên & Xe phụ trách
 router.get('/teachers', teacherController.listTeachers);
@@ -53,6 +58,7 @@ router.delete('/teachers/:id', teacherController.deleteTeacher);
 // 3.3. Quản lý Xe & Tra cứu biển số xe
 router.get('/vehicles', vehicleController.listAllVehicles);
 router.post('/vehicles', vehicleController.createStandaloneVehicle);
+router.put('/vehicles/:id', vehicleController.updateVehicle);
 router.delete('/vehicles/:id', vehicleController.deleteVehicle);
 router.get('/vehicles/search', vehicleController.searchVehiclesByPlate);
 

@@ -209,18 +209,63 @@ function updateTeacher(req, res) {
         // Bỏ gán giáo viên nhưng giữ xe lại cho nhóm (nhóm có xe nhưng thiếu giáo viên)
         db.prepare('UPDATE vehicles SET teacher_id = NULL WHERE id = ?').run(existingVehicle.id);
       } else if (plateTrimmed) {
+        const conflictPlate = db
+          .prepare(
+            'SELECT * FROM vehicles WHERE normalized_plate = ? AND (teacher_id IS NULL OR teacher_id != ?)'
+          )
+          .get(normPlate, Number(id));
+
+        if (conflictPlate && conflictPlate.teacher_id) {
+          return res.status(400).json({
+            error: `Biển số xe "${plateTrimmed}" đã được gán cho một giáo viên khác.`,
+          });
+        }
+
         if (existingVehicle) {
+          if (conflictPlate && !conflictPlate.teacher_id && conflictPlate.id !== existingVehicle.id) {
+            // Tách xe cũ về xe lẻ, gán xe lẻ mới cho giáo viên này
+            db.prepare('UPDATE vehicles SET teacher_id = NULL WHERE id = ?').run(existingVehicle.id);
+            db.prepare(
+              `UPDATE vehicles
+               SET group_id = ?, teacher_id = ?, license_plate = ?, normalized_plate = ?, vehicle_class = ?, max_quota = ?
+               WHERE id = ?`
+            ).run(
+              nextGroupId,
+              Number(id),
+              plateTrimmed,
+              normPlate,
+              vehicle_class || conflictPlate.vehicle_class || 'B2',
+              Number(max_quota) || conflictPlate.max_quota || 5,
+              conflictPlate.id
+            );
+          } else {
+            db.prepare(
+              `UPDATE vehicles
+               SET group_id = ?, license_plate = ?, normalized_plate = ?, vehicle_class = ?, max_quota = ?
+               WHERE teacher_id = ?`
+            ).run(
+              nextGroupId,
+              plateTrimmed,
+              normPlate,
+              vehicle_class || existingVehicle.vehicle_class || 'B2',
+              Number(max_quota) || existingVehicle.max_quota || 5,
+              Number(id)
+            );
+          }
+        } else if (conflictPlate && !conflictPlate.teacher_id) {
+          // Gán xe lẻ sẵn có của nhóm cho giáo viên chưa có xe
           db.prepare(
             `UPDATE vehicles
-             SET group_id = ?, license_plate = ?, normalized_plate = ?, vehicle_class = ?, max_quota = ?
-             WHERE teacher_id = ?`
+             SET group_id = ?, teacher_id = ?, license_plate = ?, normalized_plate = ?, vehicle_class = ?, max_quota = ?
+             WHERE id = ?`
           ).run(
             nextGroupId,
+            Number(id),
             plateTrimmed,
             normPlate,
-            vehicle_class || existingVehicle.vehicle_class || 'B2',
-            Number(max_quota) || existingVehicle.max_quota || 5,
-            Number(id)
+            vehicle_class || conflictPlate.vehicle_class || 'B2',
+            Number(max_quota) || conflictPlate.max_quota || 5,
+            conflictPlate.id
           );
         } else {
           db.prepare(

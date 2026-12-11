@@ -2,7 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { KeyRound, X, Eye, EyeOff, CheckCircle2, AlertCircle, ShieldCheck } from 'lucide-react';
 import { api } from '../api/client';
 
-export default function ChangePasswordModal({ isOpen, onClose, currentUser }) {
+export default function ChangePasswordModal({
+  isOpen,
+  onClose,
+  currentUser,
+  forced = false,
+  onSuccess,
+  onLogout,
+}) {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -23,13 +30,13 @@ export default function ChangePasswordModal({ isOpen, onClose, currentUser }) {
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || forced) return;
     const handleKey = (e) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, onClose]);
+  }, [isOpen, forced, onClose]);
 
   if (!isOpen) return null;
 
@@ -62,8 +69,9 @@ export default function ChangePasswordModal({ isOpen, onClose, currentUser }) {
       setNewPassword('');
       setConfirmPassword('');
       setTimeout(() => {
-        onClose();
-      }, 1600);
+        if (onSuccess) onSuccess();
+        if (!forced && onClose) onClose();
+      }, 1200);
     } catch (err) {
       setErrorMsg(err.message || 'Không thể đổi mật khẩu.');
     } finally {
@@ -73,8 +81,10 @@ export default function ChangePasswordModal({ isOpen, onClose, currentUser }) {
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 backdrop-blur-[1px] p-4"
-      onClick={onClose}
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/65 backdrop-blur-[1px] p-4"
+      onClick={() => {
+        if (!forced && onClose) onClose();
+      }}
     >
       <div
         className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden"
@@ -84,29 +94,42 @@ export default function ChangePasswordModal({ isOpen, onClose, currentUser }) {
           <div className="flex items-center gap-2">
             <KeyRound className="w-5 h-5 text-amber-300" />
             <div>
-              <h3 className="text-sm font-bold">Đổi Mật Khẩu Tài Khoản</h3>
+              <h3 className="text-sm font-bold">
+                {forced ? 'Bắt Buộc Đổi Mật Khẩu Mới' : 'Đổi Mật Khẩu Tài Khoản'}
+              </h3>
               {currentUser && (
                 <p className="text-[11px] text-blue-200 font-mono">@{currentUser.username}</p>
               )}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-blue-200 hover:text-white hover:bg-white/10 transition cursor-pointer"
-            aria-label="Đóng"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {!forced && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-blue-200 hover:text-white hover:bg-white/10 transition cursor-pointer"
+              aria-label="Đóng"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900 flex items-start gap-2">
-            <ShieldCheck className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
-            <span>
-              Mật khẩu mới cần <strong>tối thiểu 8 ký tự</strong>, gồm cả <strong>chữ cái và chữ số</strong>. Sau khi đổi, mọi thiết bị khác sẽ tự động bị đăng xuất.
-            </span>
-          </div>
+          {forced ? (
+            <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-950 flex items-start gap-2">
+              <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <span>
+                Tài khoản của bạn vừa được Admin cấp lại <strong>mật khẩu tạm</strong>. Vui lòng nhập mật khẩu tạm đó và đặt <strong>mật khẩu riêng mới</strong> (≥ 8 ký tự, gồm chữ và số) để vào hệ thống.
+              </span>
+            </div>
+          ) : (
+            <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900 flex items-start gap-2">
+              <ShieldCheck className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+              <span>
+                Mật khẩu mới cần <strong>tối thiểu 8 ký tự</strong>, gồm cả <strong>chữ cái và chữ số</strong>. Sau khi đổi, mọi thiết bị khác sẽ tự động bị đăng xuất.
+              </span>
+            </div>
+          )}
 
           {errorMsg && (
             <div className="p-3 bg-red-50 border border-red-300 rounded-xl text-xs font-semibold text-red-900 flex items-start gap-2">
@@ -124,7 +147,7 @@ export default function ChangePasswordModal({ isOpen, onClose, currentUser }) {
 
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
-              Mật Khẩu Hiện Tại *
+              {forced ? 'Mật Khẩu Tạm Admin Vừa Cấp *' : 'Mật Khẩu Hiện Tại *'}
             </label>
             <div className="relative">
               <input
@@ -195,13 +218,25 @@ export default function ChangePasswordModal({ isOpen, onClose, currentUser }) {
             >
               {loading ? 'Đang cập nhật...' : 'Lưu Mật Khẩu Mới'}
             </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm rounded-xl transition cursor-pointer"
-            >
-              Hủy
-            </button>
+            {forced ? (
+              onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm rounded-xl transition cursor-pointer"
+                >
+                  Đăng Xuất
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm rounded-xl transition cursor-pointer"
+              >
+                Hủy
+              </button>
+            )}
           </div>
         </form>
       </div>
