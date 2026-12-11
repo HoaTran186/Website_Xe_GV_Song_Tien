@@ -237,7 +237,7 @@ export default function App() {
              TRANG CHÍNH: NGHIỆP VỤ LÊN KHÓA & TRA CỨU THEO TỪNG TAB
              ========================================================= */
           <>
-            {activeTab !== 'attention' && (
+            {activeTab !== 'attention' && activeTab !== 'search' && (
               <AttentionBanner
                 attentionReport={attentionReport}
                 compact
