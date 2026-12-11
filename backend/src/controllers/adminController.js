@@ -2,6 +2,7 @@ const { getDb, normalizePlate } = require('../db/database');
 const { runSeed } = require('../db/seed');
 const { addDays } = require('../services/quotaService');
 const { normalizeTrainingCenter, validateCenterCapacity } = require('../services/capacityService');
+const { renumberCourses, renumberTableIds } = require('../services/idSequenceService');
 
 function parseBooleanHKD(val) {
   if (val === true || val === 1 || val === '1') return 1;
@@ -158,6 +159,8 @@ function importByTable(req, res) {
         }
       }
 
+      renumberTableIds(db, 'teacher_groups');
+
       return res.json({
         success: true,
         message: `[Bảng Nhóm Giáo Viên] Nhập thành công: Thêm mới ${created} nhóm, Cập nhật ${updated} nhóm.`,
@@ -281,6 +284,10 @@ function importByTable(req, res) {
         }
       }
 
+      renumberTableIds(db, 'teacher_groups');
+      renumberTableIds(db, 'teachers');
+      renumberTableIds(db, 'vehicles');
+
       return res.json({
         success: true,
         message: `[Bảng Giáo Viên & Xe] Nhập thành công: Thêm mới ${created} GV & Xe, Cập nhật ${updated} GV & Xe.${
@@ -342,9 +349,11 @@ function importByTable(req, res) {
         }
       }
 
+      renumberCourses(db);
+
       return res.json({
         success: true,
-        message: `[Bảng Khóa Khai Giảng] Nhập thành công: Thêm mới ${created} khóa, Cập nhật ${updated} khóa.`,
+        message: `[Bảng Khóa Khai Giảng] Nhập thành công: Thêm mới ${created} khóa, Cập nhật ${updated} khóa (ID đã tự động đánh lại thứ tự 1..N).`,
         errors,
       });
     }
@@ -483,6 +492,9 @@ function importByTable(req, res) {
           created += 1;
         }
       }
+
+      renumberCourses(db);
+      renumberTableIds(db, 'course_allocations');
 
       return res.json({
         success: true,

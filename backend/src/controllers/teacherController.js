@@ -1,6 +1,7 @@
 const dayjs = require('dayjs');
 const { getDb, normalizePlate } = require('../db/database');
 const { calculateTeacherQuotaStatus } = require('../services/quotaService');
+const { renumberTableIds } = require('../services/idSequenceService');
 
 function listTeachers(req, res) {
   try {
@@ -294,6 +295,8 @@ function deleteTeacher(req, res) {
     const db = getDb();
     const { id } = req.params;
     db.prepare('DELETE FROM teachers WHERE id = ?').run(Number(id));
+    renumberTableIds(db, 'teachers');
+    renumberTableIds(db, 'course_allocations');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });

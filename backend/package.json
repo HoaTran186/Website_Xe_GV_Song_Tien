@@ -7,7 +7,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "seed": "node src/db/seed.js",
-    "test": "node --test tests/quotaService.test.js tests/authSecurity.test.js tests/capacityService.test.js"
+    "test": "node --test tests/quotaService.test.js tests/authSecurity.test.js tests/capacityService.test.js tests/idSequenceService.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

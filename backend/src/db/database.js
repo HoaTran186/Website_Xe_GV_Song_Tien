@@ -207,6 +207,14 @@ function runSafeMigrations(db) {
   } catch (err) {
     console.error('Error seeding default users:', err);
   }
+
+  // Đảm bảo ID các bảng nghiệp vụ luôn liên tục 1..N (tự động xử lý khoảng trống ID nếu có)
+  try {
+    const { renumberAllBusinessTables } = require('../services/idSequenceService');
+    renumberAllBusinessTables(db);
+  } catch (err) {
+    console.error('Error renumbering sequential IDs:', err);
+  }
 }
 
 function getDb(customPath) {

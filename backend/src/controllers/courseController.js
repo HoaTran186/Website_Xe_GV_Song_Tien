@@ -15,11 +15,14 @@ const {
   validateCenterCapacity,
   validateCourseUpdateCapacity,
 } = require('../services/capacityService');
+const { renumberCourses, renumberTableIds } = require('../services/idSequenceService');
 
 function listCourses(req, res) {
   try {
     const db = getDb();
-    const courses = db.prepare('SELECT * FROM opening_courses ORDER BY opening_date DESC').all();
+    const courses = db
+      .prepare('SELECT * FROM opening_courses ORDER BY opening_date DESC, id ASC')
+      .all();
     const allocations = db
       .prepare(
         `SELECT ca.*,
@@ -116,9 +119,13 @@ function createCourse(req, res) {
       )
       .run(trimmedName, trimmedDate, trimmedClosingDate, centerKey, notes || '');
 
+    // Đánh lại số thứ tự ID khóa khai giảng liên tục (1..N) theo thứ tự ngày khai giảng
+    const idMap = renumberCourses(db);
+    const finalCourseId = idMap.get(Number(info.lastInsertRowid)) || Number(info.lastInsertRowid);
+
     const created = db
       .prepare('SELECT * FROM opening_courses WHERE id = ?')
-      .get(info.lastInsertRowid);
+      .get(finalCourseId);
     res.status(201).json({
       ...created,
       training_center: centerMeta.key,
@@ -521,7 +528,10 @@ function updateCourse(req, res) {
       ).run(addDays(nextDate, 21), addDays(nextDate, 42), Number(id));
     }
 
-    const updated = db.prepare('SELECT * FROM opening_courses WHERE id = ?').get(Number(id));
+    const idMap = renumberCourses(db);
+    const finalCourseId = idMap.get(Number(id)) || Number(id);
+
+    const updated = db.prepare('SELECT * FROM opening_courses WHERE id = ?').get(finalCourseId);
     const centerMeta = getCenterMeta(updated.training_center);
     res.json({
       ...updated,
@@ -540,6 +550,8 @@ function deleteCourse(req, res) {
     const db = getDb();
     const { id } = req.params;
     db.prepare('DELETE FROM opening_courses WHERE id = ?').run(Number(id));
+    renumberCourses(db);
+    renumberTableIds(db, 'course_allocations');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -701,6 +713,7 @@ function deleteAllocation(req, res) {
     const db = getDb();
     const { id } = req.params;
     db.prepare('DELETE FROM course_allocations WHERE id = ?').run(Number(id));
+    renumberTableIds(db, 'course_allocations');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });

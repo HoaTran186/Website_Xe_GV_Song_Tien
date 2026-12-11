@@ -3,6 +3,7 @@ const dayjs = require('dayjs');
 const { getDb } = require('../db/database');
 const { calculateTeacherQuotaStatus } = require('../services/quotaService');
 const { evaluateGroupAttentionStatus } = require('../services/attentionService');
+const { renumberAllBusinessTables } = require('../services/idSequenceService');
 
 function listGroups(req, res) {
   try {
@@ -216,6 +217,7 @@ function deleteGroup(req, res) {
     const db = getDb();
     const { id } = req.params;
     db.prepare('DELETE FROM teacher_groups WHERE id = ?').run(Number(id));
+    renumberAllBusinessTables(db);
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
