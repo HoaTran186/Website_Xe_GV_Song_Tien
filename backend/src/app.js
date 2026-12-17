@@ -62,7 +62,14 @@ app.get('/robots.txt', (req, res) => {
 });
 
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok' });
+  res.json({
+    status: 'ok',
+    backend_version: '2026-12-17-mau4-v2',
+    features: {
+      mau4_course_match: true,
+      mau4_group_borrow: true,
+    },
+  });
 });
 
 app.use('/api', apiRoutes);

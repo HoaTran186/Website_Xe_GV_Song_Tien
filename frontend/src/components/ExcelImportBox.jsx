@@ -109,33 +109,50 @@ const TABLE_CONFIGS = {
     label: '4. Bảng Bản Ghi Lên Khóa',
     fileName: 'Mau_4_Bang_Ban_Ghi_Len_Khoa.xlsx',
     sheetName: 'BanGhiLenKhoa',
-    columnsHint: 'Ngày khai giảng (dd/mm/yyyy) | Biển số xe | Tên giáo viên | Số học viên lên | Ghi chú',
-    pastePlaceholder: `16/11/2026, 63A-123.45, Nguyễn Văn An, 2, Lên tiếp 2 HV còn lại sau 3 tuần\n16/11/2026, 63A-567.89, Phạm Văn Hùng, 3, Lên khóa đợt 16/11`,
+    columnsHint:
+      'Ngày khai giảng (dd/mm/yyyy) | Tên khóa khai giảng | Nhóm giáo viên (nhóm lên khóa) | Biển số xe | Tên giáo viên | Số học viên lên | Ghi chú',
+    pastePlaceholder: `07/12/2026, B01K26067, BT1. NGUYỄN VĂN KIỆT, 71A-112.49, Nguyễn Duy Hiếu, 5, Lên khóa nội bộ nhóm\n07/12/2026, B01K26067, BTBTT. BÙI TRUNG TÍN, 71A-112.49, Nguyễn Duy Hiếu, 3, Mượn GV/Xe từ nhóm BT1`,
     sampleRows: [
       {
-        'Ngày khai giảng': '16/11/2026',
-        'Tên khóa khai giảng': 'Khóa K04 - Đợt 16/11 (Khóa Hiện Tại)',
-        'Biển số xe': '63A-123.45',
-        'Tên giáo viên': 'Nguyễn Văn An',
-        'Số học viên lên': 2,
-        'Ghi chú': 'Lên tiếp 2 HV còn lại sau 3 tuần',
+        'Ngày khai giảng': '07/12/2026',
+        'Tên khóa khai giảng': 'B01K26067',
+        'Nhóm giáo viên': 'BT1. NGUYỄN VĂN KIỆT',
+        'Biển số xe': '71A-112.49',
+        'Tên giáo viên': 'Nguyễn Duy Hiếu',
+        'Số học viên lên': 5,
+        'Ghi chú': 'Lên khóa nội bộ nhóm',
       },
       {
-        'Ngày khai giảng': '16/11/2026',
-        'Tên khóa khai giảng': 'Khóa K04 - Đợt 16/11 (Khóa Hiện Tại)',
-        'Biển số xe': '63A-567.89',
-        'Tên giáo viên': 'Phạm Văn Hùng',
+        'Ngày khai giảng': '07/12/2026',
+        'Tên khóa khai giảng': 'B01K26067',
+        'Nhóm giáo viên': 'BTBTT. BÙI TRUNG TÍN',
+        'Biển số xe': '71A-112.49',
+        'Tên giáo viên': 'Nguyễn Duy Hiếu',
         'Số học viên lên': 3,
-        'Ghi chú': 'Lên khóa đợt 16/11',
+        'Ghi chú': 'VD mượn GV/Xe từ nhóm khác (hệ thống tự nhận diện)',
       },
     ],
-    parsePasteParts: (parts) => ({
-      opening_date: parts[0] || '',
-      license_plate: parts[1] || '',
-      teacher_name: parts[2] || '',
-      student_count: Number(parts[3]) || 1,
-      notes: parts[4] || '',
-    }),
+    parsePasteParts: (parts) => {
+      // Hỗ trợ cả định dạng mới 7 cột (có Tên khóa & Nhóm GV) lẫn định dạng cũ 5 cột
+      if (parts.length >= 6) {
+        return {
+          opening_date: parts[0] || '',
+          course_name: parts[1] || '',
+          group_name: parts[2] || '',
+          license_plate: parts[3] || '',
+          teacher_name: parts[4] || '',
+          student_count: Number(parts[5]) || 1,
+          notes: parts[6] || '',
+        };
+      }
+      return {
+        opening_date: parts[0] || '',
+        license_plate: parts[1] || '',
+        teacher_name: parts[2] || '',
+        student_count: Number(parts[3]) || 1,
+        notes: parts[4] || '',
+      };
+    },
   },
 };
 
@@ -152,7 +169,21 @@ export async function parseExcelFileToRows(file) {
   const workbook = XLSX.read(buffer, { type: 'array' });
   const firstSheetName = workbook.SheetNames[0];
   const worksheet = workbook.Sheets[firstSheetName];
-  return XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+  const rawRows = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+  return rawRows.map((row) => {
+    const normalized = {};
+    for (const [key, value] of Object.entries(row || {})) {
+      const cleanKey = String(key || '')
+        .normalize('NFC')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleanKey) {
+        normalized[cleanKey] =
+          typeof value === 'string' ? value.normalize('NFC').trim() : value;
+      }
+    }
+    return normalized;
+  });
 }
 
 export default function ExcelImportBox({ defaultTable = 'teachers', onImported }) {

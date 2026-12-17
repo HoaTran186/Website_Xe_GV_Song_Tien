@@ -164,4 +164,113 @@ test('Nếu giáo viên hoặc xe đã lên khóa (5 HV) mà chưa đủ 6 tuầ
   assert.match(afterAttempt.error, /chưa đủ 6 tuần/);
 });
 
+test('Cùng 1 khóa/ngày khai giảng cho phép nhóm khác mượn ghép GV & Xe miễn tổng không vượt quá 5 HV (VD: TT 3 HV + Duy Lam 2 HV = 5 HV)', () => {
+  const teacher = {
+    id: 4,
+    full_name: 'Lê Tuấn Anh',
+    group_name: 'TT',
+    max_quota: 5,
+    has_business_household: 1,
+    group_has_business_household: 1,
+  };
+
+  // Nhóm TT đã lên 3 HV vào ngày 12/10/2026 (C1K26046)
+  const allocAfterTT = [
+    {
+      course_id: 21,
+      opening_date: '2026-10-12',
+      student_count: 3,
+      next_eligible_date: '2026-11-02',
+      turnaround_date: '2026-11-23',
+    },
+  ];
+
+  // 1) Nhóm MTQDL. QUÁCH DUY LAM mượn GV & Xe lên thêm 2 HV trong CÙNG khóa/ngày 12/10/2026 -> HỢP LỆ (3 + 2 = 5)
+  const statusSameDate = calculateTeacherQuotaStatus(teacher, allocAfterTT, '2026-10-12');
+  assert.equal(statusSameDate.can_enroll_on_reference_date, true);
+  assert.equal(statusSameDate.status_code, 'READY_SAME_COURSE_SHARE');
+  assert.equal(statusSameDate.remaining_quota, 2);
+
+  const shareValid = validateAllocationRequest({
+    teacher,
+    allocations: allocAfterTT,
+    courseOpeningDate: '2026-10-12',
+    requestedStudents: 2,
+  });
+  assert.equal(shareValid.valid, true);
+
+  // 2) Nếu nhóm khác cố mượn 3 HV trong cùng khóa (3 + 3 = 6 > 5) -> PHẢI BỊ CHẶN!
+  const shareExceed = validateAllocationRequest({
+    teacher,
+    allocations: allocAfterTT,
+    courseOpeningDate: '2026-10-12',
+    requestedStudents: 3,
+  });
+  assert.equal(shareExceed.valid, false);
+  assert.match(shareExceed.error, /Vượt quá số lượng còn lại/);
+
+  // 3) Sau khi đã lên đủ 5 HV (3 + 2 = 5) trên 12/10/2026 -> khóa cứng cả cùng ngày lẫn mốc +3 tuần, chỉ mở lại sau +6 tuần (23/11/2026)
+  const allocFullSameCourse = [
+    ...allocAfterTT,
+    {
+      course_id: 21,
+      opening_date: '2026-10-12',
+      student_count: 2,
+      next_eligible_date: '2026-11-02',
+      turnaround_date: '2026-11-23',
+    },
+  ];
+  assert.equal(
+    validateAllocationRequest({
+      teacher,
+      allocations: allocFullSameCourse,
+      courseOpeningDate: '2026-10-12',
+      requestedStudents: 1,
+    }).valid,
+    false
+  );
+  assert.equal(
+    validateAllocationRequest({
+      teacher,
+      allocations: allocFullSameCourse,
+      courseOpeningDate: '2026-11-02',
+      requestedStudents: 1,
+    }).valid,
+    false
+  );
+  assert.equal(
+    validateAllocationRequest({
+      teacher,
+      allocations: allocFullSameCourse,
+      courseOpeningDate: '2026-11-23',
+      requestedStudents: 5,
+    }).valid,
+    true
+  );
+
+  // 4) Nếu cùng ngày 12/10/2026 chia 2 nhóm (2 HV + 1 HV = 3 HV) thì vẫn chỉ tính là 1 ngày khai giảng -> sau 3 tuần (02/11) vẫn được lên nốt 2 HV!
+  const allocPartialShared = [
+    { course_id: 21, opening_date: '2026-10-12', student_count: 2 },
+    { course_id: 21, opening_date: '2026-10-12', student_count: 1 },
+  ];
+  assert.equal(
+    validateAllocationRequest({
+      teacher,
+      allocations: allocPartialShared,
+      courseOpeningDate: '2026-10-20',
+      requestedStudents: 2,
+    }).valid,
+    false
+  );
+  assert.equal(
+    validateAllocationRequest({
+      teacher,
+      allocations: allocPartialShared,
+      courseOpeningDate: '2026-11-02',
+      requestedStudents: 2,
+    }).valid,
+    true
+  );
+});
+
 

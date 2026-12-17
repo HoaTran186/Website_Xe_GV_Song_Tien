@@ -227,6 +227,14 @@ function searchVehiclesByPlate(req, res) {
           : v.group_has_business_household,
       };
       const quotaStatus = calculateTeacherQuotaStatus(pseudoTeacher, vehicleAllocs, refDate);
+      const maxQ = Number(v.max_quota) || 5;
+      const dateTotalMap = new Map();
+      for (const a of vehicleAllocs) {
+        dateTotalMap.set(
+          a.opening_date,
+          (dateTotalMap.get(a.opening_date) || 0) + Number(a.student_count || 0)
+        );
+      }
 
       return {
         vehicle_id: v.id,
@@ -249,23 +257,28 @@ function searchVehiclesByPlate(req, res) {
           business_household_info: v.business_household_info || '',
         },
         quota_status: quotaStatus,
-        opening_history: vehicleAllocs.map((a) => ({
-          allocation_id: a.id,
-          course_id: a.course_id,
-          course_name: a.course_name,
-          opening_date: a.opening_date,
-          closing_date: a.effective_closing_date || '',
-          student_count: a.student_count,
-          teacher_name: a.alloc_teacher_name || v.full_name || '',
-          allocating_group_name: a.allocating_group_name || v.group_name || '',
-          is_borrowed: Boolean(a.is_borrowed),
-          borrow_note: a.borrow_note || '',
-          next_eligible_date: a.next_eligible_date,
-          turnaround_date: a.turnaround_date,
-          had_business_household_warning: Boolean(a.had_business_household_warning),
-          notes: a.notes || '',
-          is_active_in_6w_cycle: a.opening_date <= refDate && a.turnaround_date > refDate,
-        })),
+        opening_history: vehicleAllocs.map((a) => {
+          const combinedUsed = dateTotalMap.get(a.opening_date) || Number(a.student_count || 0);
+          return {
+            allocation_id: a.id,
+            course_id: a.course_id,
+            course_name: a.course_name,
+            opening_date: a.opening_date,
+            closing_date: a.effective_closing_date || '',
+            student_count: a.student_count,
+            combined_used_on_date: combinedUsed,
+            remaining_on_date: Math.max(0, maxQ - combinedUsed),
+            teacher_name: a.alloc_teacher_name || v.full_name || '',
+            allocating_group_name: a.allocating_group_name || v.group_name || '',
+            is_borrowed: Boolean(a.is_borrowed),
+            borrow_note: a.borrow_note || '',
+            next_eligible_date: a.next_eligible_date,
+            turnaround_date: a.turnaround_date,
+            had_business_household_warning: Boolean(a.had_business_household_warning),
+            notes: a.notes || '',
+            is_active_in_6w_cycle: a.opening_date <= refDate && a.turnaround_date > refDate,
+          };
+        }),
       };
     });
 

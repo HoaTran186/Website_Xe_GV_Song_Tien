@@ -4,8 +4,13 @@ echo ========================================================
 echo   KHOI CHAY HE THONG QUAN LY XE VA GIAO VIEN SONG TIEN
 echo ========================================================
 echo.
-echo [1/2] Dang khoi chay Backend API Server (Port 5000)...
-start "Song Tien Backend API (Port 5000)" cmd /k "cd /d %~dp0backend && npm start"
+echo [0/2] Dang tat cac tien trinh Backend/Frontend cu (neu dang chiem cong 5000 / 5173)...
+for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":5000 " ^| findstr "LISTENING"') do taskkill /F /PID %%a >nul 2>&1
+for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":5173 " ^| findstr "LISTENING"') do taskkill /F /PID %%a >nul 2>&1
+timeout /t 1 /nobreak >nul
+
+echo [1/2] Dang khoi chay Backend API Server (Port 5000 - Tu dong nap lai khi sua code)...
+start "Song Tien Backend API (Port 5000)" cmd /k "cd /d %~dp0backend && npm run dev"
 
 timeout /t 2 /nobreak >nul
 

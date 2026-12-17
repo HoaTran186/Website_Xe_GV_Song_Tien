@@ -32,7 +32,7 @@ function listCourses(req, res) {
                 tg_teacher.name AS teacher_group_name,
                 COALESCE(ca.allocating_group_id, t.group_id) AS group_id,
                 tg_alloc.name AS group_name,
-                v.license_plate, v.vehicle_class,
+                v.license_plate, v.vehicle_class, v.max_quota,
                 COALESCE(v.group_id, t.group_id) AS vehicle_group_id,
                 tg_veh.name AS vehicle_group_name
          FROM course_allocations ca
@@ -45,6 +45,18 @@ function listCourses(req, res) {
          ORDER BY ca.id DESC`
       )
       .all();
+
+    // Tính tổng HV gộp theo (teacher_id, opening_date) và (vehicle_id, opening_date) để khi nhiều nhóm mượn ghép đủ 5 HV (VD 3 + 2 = 5) hiển thị đúng "Đã đủ 5 HV (Quay đầu 6 tuần)"
+    const teacherDateTotals = new Map();
+    const vehicleDateTotals = new Map();
+    const courseDateMap = new Map(courses.map((c) => [Number(c.id), c.opening_date]));
+    for (const a of allocations) {
+      const openDate = courseDateMap.get(Number(a.course_id)) || '';
+      const tKey = `${a.teacher_id}|${openDate}`;
+      const vKey = `${a.vehicle_id}|${openDate}`;
+      teacherDateTotals.set(tKey, (teacherDateTotals.get(tKey) || 0) + Number(a.student_count || 0));
+      vehicleDateTotals.set(vKey, (vehicleDateTotals.get(vKey) || 0) + Number(a.student_count || 0));
+    }
 
     const result = courses.map((course) => {
       const courseAllocs = allocations.filter((a) => Number(a.course_id) === Number(course.id));
@@ -63,12 +75,21 @@ function listCourses(req, res) {
         course_class: detectCourseClass(course.course_name),
         total_students: totalStudents,
         participating_groups_count: groupSet.size,
-        allocations: courseAllocs.map((a) => ({
-          ...a,
-          closing_date: a.effective_closing_date || course.closing_date || '',
-          had_business_household_warning: Boolean(a.had_business_household_warning),
-          is_borrowed: Boolean(a.is_borrowed),
-        })),
+        allocations: courseAllocs.map((a) => {
+          const maxQ = Number(a.max_quota) || 5;
+          const combinedUsed = Math.max(
+            teacherDateTotals.get(`${a.teacher_id}|${course.opening_date}`) || Number(a.student_count || 0),
+            vehicleDateTotals.get(`${a.vehicle_id}|${course.opening_date}`) || Number(a.student_count || 0)
+          );
+          return {
+            ...a,
+            closing_date: a.effective_closing_date || course.closing_date || '',
+            combined_used_on_date: combinedUsed,
+            remaining_on_date: Math.max(0, maxQ - combinedUsed),
+            had_business_household_warning: Boolean(a.had_business_household_warning),
+            is_borrowed: Boolean(a.is_borrowed),
+          };
+        }),
       };
     });
 
@@ -180,12 +201,38 @@ function listAllocations(req, res) {
     query += ' ORDER BY oc.opening_date DESC, ca.id DESC';
 
     const rows = db.prepare(query).all(...params);
+    // Tính tổng HV gộp theo (teacher_id, opening_date) và (vehicle_id, opening_date) trên toàn CSDL
+    const allTotalsRows = db
+      .prepare(
+        `SELECT ca.teacher_id, ca.vehicle_id, oc.opening_date, ca.student_count
+         FROM course_allocations ca
+         JOIN opening_courses oc ON oc.id = ca.course_id`
+      )
+      .all();
+    const tDateTotals = new Map();
+    const vDateTotals = new Map();
+    for (const item of allTotalsRows) {
+      const tKey = `${item.teacher_id}|${item.opening_date}`;
+      const vKey = `${item.vehicle_id}|${item.opening_date}`;
+      tDateTotals.set(tKey, (tDateTotals.get(tKey) || 0) + Number(item.student_count || 0));
+      vDateTotals.set(vKey, (vDateTotals.get(vKey) || 0) + Number(item.student_count || 0));
+    }
+
     res.json(
-      rows.map((r) => ({
-        ...r,
-        had_business_household_warning: Boolean(r.had_business_household_warning),
-        is_borrowed: Boolean(r.is_borrowed),
-      }))
+      rows.map((r) => {
+        const maxQ = Number(r.max_quota) || 5;
+        const combinedUsed = Math.max(
+          tDateTotals.get(`${r.teacher_id}|${r.opening_date}`) || Number(r.student_count || 0),
+          vDateTotals.get(`${r.vehicle_id}|${r.opening_date}`) || Number(r.student_count || 0)
+        );
+        return {
+          ...r,
+          combined_used_on_date: combinedUsed,
+          remaining_on_date: Math.max(0, maxQ - combinedUsed),
+          had_business_household_warning: Boolean(r.had_business_household_warning),
+          is_borrowed: Boolean(r.is_borrowed),
+        };
+      })
     );
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -620,7 +667,19 @@ function updateAllocation(req, res) {
         ? Number(allocating_group_id)
         : existing.allocating_group_id || teacher.group_id;
 
-    // Kiểm tra quy tắc 6 tuần / 3 tuần khi Admin sửa bản ghi (trừ chính bản ghi đang sửa)
+    const chosenVehicle = db
+      .prepare(
+        `SELECT v.*, COALESCE(v.group_id, t.group_id) AS effective_group_id,
+                tg.name AS vehicle_group_name, t.full_name AS owner_teacher_name
+         FROM vehicles v
+         LEFT JOIN teachers t ON t.id = v.teacher_id
+         LEFT JOIN teacher_groups tg ON tg.id = COALESCE(v.group_id, t.group_id)
+         WHERE v.id = ?`
+      )
+      .get(targetVehicleId);
+    const vehicleMaxQuota = Number(chosenVehicle?.max_quota) || 5;
+
+    // Kiểm tra quy tắc 6 tuần / 3 tuần & mượn ghép cùng khóa (<= 5 HV) khi Admin sửa bản ghi (trừ chính bản ghi đang sửa)
     const otherTeacherAllocs = db
       .prepare(
         `SELECT ca.*, oc.course_name, oc.opening_date
@@ -632,7 +691,7 @@ function updateAllocation(req, res) {
       .all(targetTeacherId, Number(id));
 
     const teacherCheck = validateAllocationRequest({
-      teacher: { ...teacher, max_quota: 5 },
+      teacher: { ...teacher, max_quota: vehicleMaxQuota },
       allocations: otherTeacherAllocs,
       courseOpeningDate: course.opening_date,
       requestedStudents: targetCount,
@@ -652,7 +711,12 @@ function updateAllocation(req, res) {
       .all(targetVehicleId, Number(id));
 
     const vehicleCheck = validateAllocationRequest({
-      teacher: { full_name: `Xe ID #${targetVehicleId}`, max_quota: 5, has_business_household: 1, group_has_business_household: 1 },
+      teacher: {
+        full_name: chosenVehicle ? `Xe ${chosenVehicle.license_plate}` : `Xe ID #${targetVehicleId}`,
+        max_quota: vehicleMaxQuota,
+        has_business_household: 1,
+        group_has_business_household: 1,
+      },
       allocations: otherVehicleAllocs,
       courseOpeningDate: course.opening_date,
       requestedStudents: targetCount,
@@ -679,13 +743,47 @@ function updateAllocation(req, res) {
       });
     }
 
-    const hasHKDWarning =
-      !teacher.has_business_household || !teacher.group_has_business_household ? 1 : 0;
+    const allocatingGroup = db
+      .prepare('SELECT * FROM teacher_groups WHERE id = ?')
+      .get(targetAllocGroupId);
+
+    // Tự động tính lại trạng thái mượn GV / mượn Xe khi Admin sửa bản ghi
+    const borrowReasons = [];
+    if (Number(teacher.group_id) !== Number(targetAllocGroupId)) {
+      borrowReasons.push(`Mượn tên GV ${teacher.full_name} (thuộc ${teacher.group_name})`);
+    }
+    if (
+      chosenVehicle &&
+      chosenVehicle.effective_group_id &&
+      Number(chosenVehicle.effective_group_id) !== Number(targetAllocGroupId)
+    ) {
+      borrowReasons.push(
+        `Mượn Xe ${chosenVehicle.license_plate} (thuộc ${
+          chosenVehicle.vehicle_group_name || 'nhóm khác'
+        })`
+      );
+    } else if (
+      chosenVehicle &&
+      chosenVehicle.teacher_id &&
+      Number(chosenVehicle.teacher_id) !== Number(teacher.id)
+    ) {
+      borrowReasons.push(
+        `Ghép Xe ${chosenVehicle.license_plate} (của GV ${chosenVehicle.owner_teacher_name})`
+      );
+    }
+    const isBorrowed = borrowReasons.length > 0 ? 1 : 0;
+    const borrowNote = borrowReasons.join(' • ');
+
+    const allocGroupHasHKD = allocatingGroup
+      ? Boolean(allocatingGroup.has_business_household)
+      : Boolean(teacher.group_has_business_household);
+    const hasHKDWarning = !teacher.has_business_household || !allocGroupHasHKD ? 1 : 0;
 
     db.prepare(
       `UPDATE course_allocations
        SET course_id = ?, allocating_group_id = ?, teacher_id = ?, vehicle_id = ?, student_count = ?,
-           closing_date = ?, next_eligible_date = ?, turnaround_date = ?, had_business_household_warning = ?, notes = ?
+           closing_date = ?, next_eligible_date = ?, turnaround_date = ?, had_business_household_warning = ?,
+           is_borrowed = ?, borrow_note = ?, notes = ?
        WHERE id = ?`
     ).run(
       targetCourseId,
@@ -697,6 +795,8 @@ function updateAllocation(req, res) {
       addDays(course.opening_date, 21),
       addDays(course.opening_date, 42),
       hasHKDWarning,
+      isBorrowed,
+      borrowNote,
       targetNotes,
       Number(id)
     );

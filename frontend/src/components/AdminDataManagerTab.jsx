@@ -13,12 +13,16 @@ import {
   ArrowLeft,
   Search,
   X,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderOpen,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { downloadTableSampleExcel, parseExcelFileToRows } from './ExcelImportBox';
 import ResetPasswordModal from './ResetPasswordModal';
 import AdminOverviewDashboard from './AdminOverviewDashboard';
-import { formatDateVN, toISODate } from '../utils/dateFormat';
+import { formatDateVN, toISODate, detectCourseClass } from '../utils/dateFormat';
 
 function highlightMatch(text, query) {
   if (!text && text !== 0) return '';
@@ -55,11 +59,14 @@ export default function AdminDataManagerTab({
   const [groupSearch, setGroupSearch] = useState('');
   const [courseSearch, setCourseSearch] = useState('');
   const [allocSearch, setAllocSearch] = useState('');
+  const [allocCourseFilter, setAllocCourseFilter] = useState('ALL');
+  const [expandedAllocCourseIds, setExpandedAllocCourseIds] = useState({});
   const [userSearch, setUserSearch] = useState('');
 
   const [allocations, setAllocations] = useState([]);
   const [userList, setUserList] = useState([]);
   const [resetPwdTargetUser, setResetPwdTargetUser] = useState(null);
+  const [backendOutdated, setBackendOutdated] = useState(false);
   const [statusMsg, setStatusMsg] = useState(null);
   const [errorMsg, setErrorMsg] = useState(null);
 
@@ -196,25 +203,143 @@ export default function AdminDataManagerTab({
     });
   }, [courses, courseSearch]);
 
+  // Toàn bộ danh sách Xe (cả xe gắn GV lẫn xe lẻ) dùng cho Form Bảng 4 (hỗ trợ chọn mượn xe)
+  const allVehiclesList = useMemo(() => {
+    const teacherCars = (Array.isArray(teachers) ? teachers : [])
+      .filter((t) => t.vehicle)
+      .map((t) => ({
+        id: t.vehicle.id,
+        license_plate: t.vehicle.license_plate,
+        vehicle_class: t.vehicle.vehicle_class || 'B2',
+        group_name: t.group_name || '',
+        owner_name: t.full_name || '',
+      }));
+    const spareCars = spareVehicles.map((sv) => ({
+      id: sv.id,
+      license_plate: sv.license_plate,
+      vehicle_class: sv.vehicle_class || 'B2',
+      group_name: sv.group_name || '',
+      owner_name: 'Xe lẻ',
+    }));
+    return [...teacherCars, ...spareCars];
+  }, [teachers, spareVehicles]);
+
   const filteredAllocations = useMemo(() => {
     if (!Array.isArray(allocations)) return [];
     const q = allocSearch.trim().toLowerCase();
-    if (!q) return allocations;
     return allocations.filter((a) => {
+      if (allocCourseFilter !== 'ALL' && String(a.course_id) !== String(allocCourseFilter)) {
+        return false;
+      }
+      if (!q) return true;
       const tName = (a.teacher_name || '').toLowerCase();
       const cName = (a.course_name || '').toLowerCase();
+      const openDateVN = formatDateVN(a.opening_date || '').toLowerCase();
+      const gName = (a.group_name || '').toLowerCase();
+      const tgName = (a.teacher_group_name || '').toLowerCase();
       const plate = (a.license_plate || '').toLowerCase();
+      const borrow = (a.borrow_note || (a.is_borrowed ? 'mượn liên nhóm' : 'nội bộ')).toLowerCase();
       const notes = (a.notes || '').toLowerCase();
       const idStr = String(a.id || '');
       return (
         tName.includes(q) ||
         cName.includes(q) ||
+        openDateVN.includes(q) ||
+        gName.includes(q) ||
+        tgName.includes(q) ||
         plate.includes(q) ||
+        borrow.includes(q) ||
         notes.includes(q) ||
         idStr.includes(q)
       );
     });
-  }, [allocations, allocSearch]);
+  }, [allocations, allocSearch, allocCourseFilter]);
+
+  // Danh sách các khóa hiện đang có bản ghi lên khóa (dùng cho dropdown lọc nhanh)
+  const allocCourseOptions = useMemo(() => {
+    const map = new Map();
+    for (const a of Array.isArray(allocations) ? allocations : []) {
+      const key = String(a.course_id);
+      if (!map.has(key)) {
+        map.set(key, {
+          course_id: a.course_id,
+          course_name: a.course_name || `Khóa #${a.course_id}`,
+          opening_date: a.opening_date || '',
+          count: 0,
+          totalStudents: 0,
+        });
+      }
+      const entry = map.get(key);
+      entry.count += 1;
+      entry.totalStudents += Number(a.student_count || 0);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      const dateCmp = String(b.opening_date || '').localeCompare(String(a.opening_date || ''));
+      if (dateCmp !== 0) return dateCmp;
+      return String(a.course_name || '').localeCompare(String(b.course_name || ''));
+    });
+  }, [allocations]);
+
+  // Gom các bản ghi lên khóa thành từng Khóa khai giảng (mặc định thu gọn, bấm chọn khóa mới bung chi tiết)
+  const groupedAllocationsByCourse = useMemo(() => {
+    const map = new Map();
+    const courseLookup = new Map((Array.isArray(courses) ? courses : []).map((c) => [Number(c.id), c]));
+
+    for (const a of filteredAllocations) {
+      const key = String(a.course_id);
+      if (!map.has(key)) {
+        const courseObj = courseLookup.get(Number(a.course_id));
+        map.set(key, {
+          course_id: a.course_id,
+          course_name: a.course_name || courseObj?.course_name || `Khóa #${a.course_id}`,
+          opening_date: a.opening_date || courseObj?.opening_date || '',
+          closing_date: courseObj?.closing_date || a.closing_date || '',
+          training_center: a.training_center || courseObj?.training_center || 'MAIN',
+          course_class: detectCourseClass(a.course_name || courseObj?.course_name || ''),
+          items: [],
+          totalStudents: 0,
+          borrowedCount: 0,
+          groupNames: new Set(),
+        });
+      }
+      const bucket = map.get(key);
+      bucket.items.push(a);
+      bucket.totalStudents += Number(a.student_count || 0);
+      if (a.is_borrowed || a.borrow_note) bucket.borrowedCount += 1;
+      if (a.group_name) bucket.groupNames.add(a.group_name);
+    }
+
+    return Array.from(map.values())
+      .map((b) => ({
+        ...b,
+        groupCount: b.groupNames.size,
+      }))
+      .sort((a, b) => {
+        const dateCmp = String(b.opening_date || '').localeCompare(String(a.opening_date || ''));
+        if (dateCmp !== 0) return dateCmp;
+        return String(a.course_name || '').localeCompare(String(b.course_name || ''));
+      });
+  }, [filteredAllocations, courses]);
+
+  const toggleAllocCourse = (courseId) => {
+    const key = String(courseId);
+    setExpandedAllocCourseIds((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  };
+
+  const expandAllAllocCourses = () => {
+    const next = {};
+    for (const grp of groupedAllocationsByCourse) {
+      next[String(grp.course_id)] = true;
+    }
+    setExpandedAllocCourseIds(next);
+  };
+
+  const collapseAllAllocCourses = () => {
+    setExpandedAllocCourseIds({});
+  };
 
   const filteredUsers = useMemo(() => {
     if (!Array.isArray(userList)) return [];
@@ -261,11 +386,13 @@ export default function AdminDataManagerTab({
     notes: '',
   });
 
-  // State form Bản ghi lên khóa
+  // State form Bản ghi lên khóa (có Nhóm lên khóa & Xe để hỗ trợ mượn GV/Xe liên nhóm)
   const [allocForm, setAllocForm] = useState({
     id: null,
     course_id: courses[0]?.id || '',
+    allocating_group_id: groups[0]?.id || '',
     teacher_id: teachers[0]?.id || '',
+    vehicle_id: teachers[0]?.vehicle?.id || '',
     student_count: 2,
     closing_date: '',
     notes: '',
@@ -302,6 +429,20 @@ export default function AdminDataManagerTab({
     loadAllocations();
     loadUsers();
   }, [courses, teachers]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getHealth()
+      .then((res) => {
+        if (!active) return;
+        setBackendOutdated(!res?.features?.mau4_course_match);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSaveUser = async (e) => {
     e.preventDefault();
@@ -383,7 +524,8 @@ export default function AdminDataManagerTab({
   const notify = (msg) => {
     setErrorMsg(null);
     setStatusMsg(msg);
-    setTimeout(() => setStatusMsg(null), 4000);
+    const duration = String(msg || '').includes('bỏ qua') ? 12000 : 5000;
+    setTimeout(() => setStatusMsg(null), duration);
   };
 
   // --- CRUD Nhóm Giáo Viên ---
@@ -620,9 +762,17 @@ export default function AdminDataManagerTab({
   const handleSaveAllocation = async (e) => {
     e.preventDefault();
     try {
+      const chosenTeacherId = Number(allocForm.teacher_id || teachers[0]?.id);
+      const chosenTeacherObj = teachers.find((t) => Number(t.id) === chosenTeacherId);
       const payload = {
         course_id: Number(allocForm.course_id || courses[0]?.id),
-        teacher_id: Number(allocForm.teacher_id || teachers[0]?.id),
+        allocating_group_id: Number(
+          allocForm.allocating_group_id || chosenTeacherObj?.group_id || groups[0]?.id
+        ),
+        teacher_id: chosenTeacherId,
+        vehicle_id: Number(
+          allocForm.vehicle_id || chosenTeacherObj?.vehicle?.id || allVehiclesList[0]?.id
+        ),
         student_count: Number(allocForm.student_count),
         closing_date: allocForm.closing_date,
         notes: allocForm.notes,
@@ -638,11 +788,17 @@ export default function AdminDataManagerTab({
       setAllocForm({
         id: null,
         course_id: courses[0]?.id || '',
+        allocating_group_id: groups[0]?.id || '',
         teacher_id: teachers[0]?.id || '',
+        vehicle_id: teachers[0]?.vehicle?.id || '',
         student_count: 2,
         closing_date: '',
         notes: '',
       });
+      setExpandedAllocCourseIds((prev) => ({
+        ...prev,
+        [String(payload.course_id)]: true,
+      }));
       await loadAllocations();
       onRefreshAll();
     } catch (err) {
@@ -785,6 +941,20 @@ export default function AdminDataManagerTab({
         <div className="p-4 bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-xl text-sm font-semibold flex items-center gap-2">
           <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
           <span>{statusMsg}</span>
+        </div>
+      )}
+
+      {backendOutdated && (
+        <div className="p-4 bg-amber-50 border-2 border-amber-400 text-amber-950 rounded-xl text-xs sm:text-sm font-semibold flex items-start gap-2.5 shadow-sm">
+          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold text-red-700">
+              Cảnh báo: Server Backend (cổng 5000) vẫn đang chạy phiên bản CŨ chưa khởi động lại!
+            </p>
+            <p className="mt-0.5 text-amber-900 font-medium">
+              Nếu bạn upload Excel Mẫu 4 lúc này, Backend cũ sẽ bỏ qua cột Tên khóa &amp; Nhóm giáo viên (tự đổ về khóa đầu tiên cùng ngày). Hãy đóng toàn bộ cửa sổ cmd cũ và mở lại <strong>chay-website.bat</strong> (hoặc đẩy code mới lên Render).
+            </p>
+          </div>
         </div>
       )}
 
@@ -1990,8 +2160,8 @@ export default function AdminDataManagerTab({
 
       {/* BẢNG 4: SỬA BẢN GHI LÊN KHÓA */}
       {subTab === 'allocations' && (
-        <div className="space-y-4">
-          <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+        <div className="space-y-4 min-w-0">
+          <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-slate-200 overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h3 className="text-sm font-bold text-slate-900">
                 {allocForm.id
@@ -2000,13 +2170,13 @@ export default function AdminDataManagerTab({
               </h3>
               {renderTableExcelActions('allocations', 'Bảng Lên Khóa')}
             </div>
-            <form onSubmit={handleSaveAllocation} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 items-end">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Khóa Khai Giảng *</label>
+            <form onSubmit={handleSaveAllocation} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+              <div className="min-w-0">
+                <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Khóa Khai Giảng *</label>
                 <select
                   value={allocForm.course_id || courses[0]?.id || ''}
                   onChange={(e) => setAllocForm({ ...allocForm, course_id: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white truncate"
                 >
                   {courses.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -2015,22 +2185,58 @@ export default function AdminDataManagerTab({
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Giáo Viên & Xe *</label>
+              <div className="min-w-0">
+                <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Nhóm Giáo Viên (Nhóm Lên Khóa) *</label>
                 <select
-                  value={allocForm.teacher_id || teachers[0]?.id || ''}
-                  onChange={(e) => setAllocForm({ ...allocForm, teacher_id: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                  value={allocForm.allocating_group_id || groups[0]?.id || ''}
+                  onChange={(e) => setAllocForm({ ...allocForm, allocating_group_id: e.target.value })}
+                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold bg-white truncate"
                 >
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.full_name} ({t.vehicle?.license_plate})
+                  {groups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
                     </option>
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Số Học Viên Lên *</label>
+              <div className="min-w-0">
+                <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Giáo Viên *</label>
+                <select
+                  value={allocForm.teacher_id || teachers[0]?.id || ''}
+                  onChange={(e) => {
+                    const nextTId = e.target.value;
+                    const foundT = teachers.find((x) => Number(x.id) === Number(nextTId));
+                    setAllocForm({
+                      ...allocForm,
+                      teacher_id: nextTId,
+                      vehicle_id: foundT?.vehicle?.id ? String(foundT.vehicle.id) : allocForm.vehicle_id,
+                    });
+                  }}
+                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white truncate"
+                >
+                  {teachers.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.full_name} ({t.group_name})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="min-w-0">
+                <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Xe Tập Lái *</label>
+                <select
+                  value={allocForm.vehicle_id || allVehiclesList[0]?.id || ''}
+                  onChange={(e) => setAllocForm({ ...allocForm, vehicle_id: e.target.value })}
+                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold bg-white truncate"
+                >
+                  {allVehiclesList.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.license_plate} ({v.vehicle_class}) — {v.group_name} [{v.owner_name}]
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="min-w-0">
+                <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Số Học Viên Lên *</label>
                 <input
                   type="number"
                   min={1}
@@ -2041,8 +2247,8 @@ export default function AdminDataManagerTab({
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Ngày Bế Giảng (dd/mm/yyyy)</label>
+              <div className="min-w-0">
+                <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Ngày Bế Giảng (dd/mm/yyyy)</label>
                 <input
                   type="text"
                   value={allocForm.closing_date || ''}
@@ -2051,8 +2257,8 @@ export default function AdminDataManagerTab({
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Ghi Chú</label>
+              <div className="min-w-0">
+                <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Ghi Chú</label>
                 <input
                   type="text"
                   value={allocForm.notes}
@@ -2061,10 +2267,10 @@ export default function AdminDataManagerTab({
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
                 />
               </div>
-              <div className="flex gap-2">
+              <div className="flex gap-2 min-w-0">
                 <button
                   type="submit"
-                  className="flex-1 py-2 bg-blue-700 hover:bg-blue-800 text-white font-bold text-xs rounded-lg"
+                  className="flex-1 py-2 bg-blue-700 hover:bg-blue-800 text-white font-bold text-xs rounded-lg cursor-pointer"
                 >
                   {allocForm.id ? 'Cập Nhật Bản Ghi' : '+ Thêm Bản Ghi'}
                 </button>
@@ -2075,13 +2281,15 @@ export default function AdminDataManagerTab({
                       setAllocForm({
                         id: null,
                         course_id: courses[0]?.id || '',
+                        allocating_group_id: groups[0]?.id || '',
                         teacher_id: teachers[0]?.id || '',
+                        vehicle_id: teachers[0]?.vehicle?.id || '',
                         student_count: 2,
                         closing_date: '',
                         notes: '',
                       })
                     }
-                    className="px-3 py-2 bg-slate-200 text-slate-700 font-bold text-xs rounded-lg"
+                    className="px-3 py-2 bg-slate-200 text-slate-700 font-bold text-xs rounded-lg cursor-pointer"
                   >
                     Hủy
                   </button>
@@ -2091,127 +2299,383 @@ export default function AdminDataManagerTab({
           </div>
 
           <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-            {/* Thanh Tìm Kiếm Trực Tiếp Cho Bảng Lên Khóa */}
-            <div className="bg-slate-50 px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-slate-800 text-sm">
-                  Danh Sách Bản Ghi Lên Khóa
-                </span>
-                <span className="px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 text-xs font-bold">
-                  {filteredAllocations.length} / {allocations.length} lượt lên
-                </span>
+            {/* Thanh Tiêu Đề & Bộ Lọc 2 Hàng Gọn Gàng, Không Bị Tràn Hay Cắt */}
+            <div className="bg-slate-50 px-4 py-3 border-b border-slate-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="font-bold text-slate-800 text-sm">
+                    Danh Sách Bản Ghi Theo Từng Khóa
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 text-xs font-bold whitespace-nowrap">
+                    {groupedAllocationsByCourse.length} khóa • {filteredAllocations.length} / {allocations.length} lượt lên
+                  </span>
+                </div>
+
+                {groupedAllocationsByCourse.length > 0 && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={expandAllAllocCourses}
+                      className="px-2.5 py-1 text-[11px] font-bold bg-white hover:bg-blue-50 text-blue-700 border border-slate-300 rounded-lg cursor-pointer transition"
+                    >
+                      Mở tất cả
+                    </button>
+                    <button
+                      type="button"
+                      onClick={collapseAllAllocCourses}
+                      className="px-2.5 py-1 text-[11px] font-bold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg cursor-pointer transition"
+                    >
+                      Thu gọn tất cả
+                    </button>
+                  </div>
+                )}
               </div>
 
-              <div className="relative w-full sm:w-80">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={allocSearch}
-                  onChange={(e) => setAllocSearch(e.target.value)}
-                  placeholder="Tìm theo Tên GV, Biển số xe, Khóa..."
-                  className="w-full pl-9 pr-8 py-2 bg-white border border-slate-300 rounded-lg text-xs placeholder:text-slate-400 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 outline-none shadow-2xs transition"
-                />
-                {allocSearch && (
-                  <button
-                    onClick={() => setAllocSearch('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    title="Xóa tìm kiếm"
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="min-w-0">
+                  <select
+                    value={allocCourseFilter}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAllocCourseFilter(val);
+                      if (val !== 'ALL') {
+                        setExpandedAllocCourseIds((prev) => ({ ...prev, [val]: true }));
+                      }
+                    }}
+                    className="w-full max-w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 outline-none shadow-2xs truncate"
                   >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                    <option value="ALL">Tất cả các khóa ({allocCourseOptions.length} khóa)</option>
+                    {allocCourseOptions.map((opt) => (
+                      <option key={opt.course_id} value={String(opt.course_id)}>
+                        {opt.course_name} — {formatDateVN(opt.opening_date)} ({opt.count} lượt • {opt.totalStudents} HV)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="relative min-w-0">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={allocSearch}
+                    onChange={(e) => setAllocSearch(e.target.value)}
+                    placeholder="Tìm theo Tên GV, Biển số xe, Nhóm, Ngày hoặc Tên khóa..."
+                    className="w-full pl-9 pr-8 py-2 bg-white border border-slate-300 rounded-lg text-xs placeholder:text-slate-400 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 outline-none shadow-2xs transition"
+                  />
+                  {allocSearch && (
+                    <button
+                      onClick={() => setAllocSearch('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      title="Xóa tìm kiếm"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
-                    <th className="p-3">ID</th>
-                    <th className="p-3">Ngày Khai Giảng</th>
-                    <th className="p-3">Ngày Bế Giảng</th>
-                    <th className="p-3">Khóa</th>
-                    <th className="p-3">Giáo Viên & Nhóm</th>
-                    <th className="p-3">Biển Số Xe</th>
-                    <th className="p-3">Số HV</th>
-                    <th className="p-3">Đủ 3 Tuần</th>
-                    <th className="p-3">Quay Đầu 6 Tuần</th>
-                    <th className="p-3 text-right">Sửa / Xóa</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {filteredAllocations.length === 0 ? (
-                    <tr>
-                      <td colSpan={10} className="p-8 text-center text-slate-400 font-medium">
-                        {allocSearch
-                          ? `Không tìm thấy bản ghi lên khóa nào khớp với "${allocSearch}"`
-                          : 'Chưa có bản ghi lên khóa nào'}
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredAllocations.map((a) => (
-                      <tr key={a.id} className="hover:bg-slate-50">
-                        <td className="p-3 font-bold">#{a.id}</td>
-                        <td className="p-3 font-bold text-blue-700 whitespace-nowrap">{formatDateVN(a.opening_date)}</td>
-                        <td className="p-3 font-bold text-purple-800 whitespace-nowrap">
-                          {a.closing_date ? formatDateVN(a.closing_date) : '-'}
-                        </td>
-                        <td className="p-3 font-semibold">
-                          {highlightMatch(a.course_name, allocSearch)}
-                        </td>
-                        <td className="p-3 font-bold text-slate-900 whitespace-nowrap">
-                          {highlightMatch(a.teacher_name, allocSearch)}
-                          <div className="text-[11px] font-normal text-slate-500">
-                            {highlightMatch(a.group_name, allocSearch)}
-                          </div>
-                        </td>
-                        <td className="p-3 font-bold whitespace-nowrap">
-                          <span className="inline-block whitespace-nowrap px-2.5 py-0.5 bg-amber-300 font-bold rounded border border-slate-800">
-                            {highlightMatch(a.license_plate, allocSearch)}
+            {/* Danh sách từng Khóa khai giảng dạng thu gọn — bấm chọn khóa để mở toàn bộ bản ghi */}
+            <div className="p-2.5 sm:p-4 space-y-2.5 bg-slate-50/50">
+              {groupedAllocationsByCourse.length === 0 ? (
+                <div className="p-8 text-center text-slate-400 font-medium text-xs bg-white rounded-xl border border-dashed border-slate-300">
+                  {allocSearch || allocCourseFilter !== 'ALL'
+                    ? 'Không tìm thấy bản ghi lên khóa nào khớp với bộ lọc hiện tại.'
+                    : 'Chưa có bản ghi lên khóa nào. Hãy nhập file Excel Mẫu 4 hoặc thêm mới ở trên.'}
+                </div>
+              ) : (
+                groupedAllocationsByCourse.map((courseGroup) => {
+                  const isExpanded =
+                    Boolean(allocSearch.trim()) ||
+                    Boolean(expandedAllocCourseIds[String(courseGroup.course_id)]);
+
+                  return (
+                    <div
+                      key={courseGroup.course_id}
+                      className={`rounded-xl border transition bg-white ${
+                        isExpanded
+                          ? 'border-blue-300 shadow-sm ring-1 ring-blue-100'
+                          : 'border-slate-200 hover:border-blue-300'
+                      }`}
+                    >
+                      {/* Header tóm tắt của Khóa — bấm vào để mở / thu gọn toàn bộ danh sách */}
+                      <button
+                        type="button"
+                        onClick={() => toggleAllocCourse(courseGroup.course_id)}
+                        className={`w-full px-3 sm:px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-2.5 text-left transition cursor-pointer rounded-t-xl ${
+                          isExpanded
+                            ? 'bg-blue-50/80 border-b border-blue-200'
+                            : 'bg-white hover:bg-slate-50 rounded-b-xl'
+                        }`}
+                      >
+                        <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+                          <span
+                            className={`mt-0.5 sm:mt-0 p-1 rounded-lg shrink-0 ${
+                              isExpanded
+                                ? 'bg-blue-700 text-white'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="w-4 h-4" />
+                            ) : (
+                              <ChevronRight className="w-4 h-4" />
+                            )}
                           </span>
-                        </td>
-                    <td className="p-3 font-bold text-emerald-700 whitespace-nowrap">{a.student_count} HV</td>
-                    <td className="p-3 whitespace-nowrap">
-                      {a.student_count < 5 ? (
-                        <span className="font-semibold text-blue-800">
-                          {formatDateVN(a.next_eligible_date)} (Còn {5 - a.student_count} HV)
-                        </span>
-                      ) : (
-                        <span className="text-slate-400 italic">Đã đủ 5 HV (Chờ 6 tuần)</span>
+                          <span className="mt-0.5 sm:mt-0 text-blue-700 shrink-0 hidden sm:inline-flex">
+                            {isExpanded ? (
+                              <FolderOpen className="w-4 h-4" />
+                            ) : (
+                              <Folder className="w-4 h-4 text-slate-500" />
+                            )}
+                          </span>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                              <span className="font-extrabold text-sm text-slate-900">
+                                {highlightMatch(courseGroup.course_name, allocSearch)}
+                              </span>
+                              {courseGroup.course_class && (
+                                <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-bold text-[10px]">
+                                  Hạng {courseGroup.course_class}
+                                </span>
+                              )}
+                              {courseGroup.training_center === 'RENTED' ? (
+                                <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 border border-purple-200 font-bold text-[10px]">
+                                  TT Thuê (250)
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 font-semibold text-[10px]">
+                                  TT Chính (1.000)
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="text-[11px] text-slate-600 font-medium mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                              <span>
+                                Khai giảng:{' '}
+                                <strong className="text-blue-700">
+                                  {formatDateVN(courseGroup.opening_date)}
+                                </strong>
+                              </span>
+                              {courseGroup.closing_date && (
+                                <span>
+                                  Bế giảng:{' '}
+                                  <strong className="text-purple-800">
+                                    {formatDateVN(courseGroup.closing_date)}
+                                  </strong>
+                                </span>
+                              )}
+                              <span>{courseGroup.groupCount} nhóm tham gia</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 pl-8 md:pl-0 shrink-0">
+                          <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-800 font-bold text-[11px] whitespace-nowrap">
+                            {courseGroup.items.length} lượt lên
+                          </span>
+                          <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-200 font-extrabold text-[11px] whitespace-nowrap">
+                            {courseGroup.totalStudents} HV
+                          </span>
+                          {courseGroup.borrowedCount > 0 && (
+                            <span className="px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-200 font-bold text-[11px] whitespace-nowrap">
+                              {courseGroup.borrowedCount} mượn GV/Xe
+                            </span>
+                          )}
+                          <span className="text-[11px] font-bold text-blue-700 ml-0.5 whitespace-nowrap">
+                            {isExpanded ? 'Thu gọn ▴' : 'Xem chi tiết ▾'}
+                          </span>
+                        </div>
+                      </button>
+
+                      {/* Nội dung bảng chi tiết chỉ hiển thị khi chọn mở Khóa — cân đối 8 cột gọn đẹp không bị cắt */}
+                      {isExpanded && (
+                        <div className="overflow-x-auto rounded-b-xl">
+                          <table className="w-full text-xs text-left border-collapse">
+                            <thead>
+                              <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                <th className="py-2.5 px-2.5 w-12 whitespace-nowrap">ID</th>
+                                <th className="py-2.5 px-2.5">Nhóm Lên Khóa &amp; GV</th>
+                                <th className="py-2.5 px-2.5 whitespace-nowrap">Biển Số Xe</th>
+                                <th className="py-2.5 px-2.5">Mượn GV / Xe</th>
+                                <th className="py-2.5 px-2.5 whitespace-nowrap">Số HV</th>
+                                <th className="py-2.5 px-2.5 whitespace-nowrap">Đủ 3 Tuần</th>
+                                <th className="py-2.5 px-2.5 whitespace-nowrap">Quay Đầu 6T</th>
+                                <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Sửa / Xóa</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200">
+                              {courseGroup.items.map((a) => {
+                                const borrowParts = a.borrow_note
+                                  ? String(a.borrow_note)
+                                      .split(' • ')
+                                      .map((s) => s.trim())
+                                      .filter(Boolean)
+                                  : [];
+                                const isFullOnDate =
+                                  Number(a.combined_used_on_date ?? a.student_count) >=
+                                  (a.max_quota || 5);
+                                const hasCustomClosing =
+                                  a.closing_date &&
+                                  courseGroup.closing_date &&
+                                  a.closing_date !== courseGroup.closing_date;
+
+                                return (
+                                  <tr
+                                    key={a.id}
+                                    className={
+                                      a.is_borrowed
+                                        ? 'bg-indigo-50/40 hover:bg-indigo-50/70'
+                                        : 'hover:bg-slate-50'
+                                    }
+                                  >
+                                    <td className="py-2.5 px-2.5 font-bold text-slate-500 whitespace-nowrap align-middle">
+                                      #{a.id}
+                                    </td>
+                                    <td className="py-2.5 px-2.5 max-w-[230px] align-middle">
+                                      <div className="font-bold text-blue-950 leading-snug break-words">
+                                        {highlightMatch(a.group_name, allocSearch)}
+                                      </div>
+                                      <div className="text-[11px] font-semibold text-slate-600 leading-snug mt-0.5">
+                                        GV: {highlightMatch(a.teacher_name, allocSearch)}
+                                      </div>
+                                    </td>
+                                    <td className="py-2.5 px-2.5 font-bold whitespace-nowrap align-middle">
+                                      <span className="inline-block whitespace-nowrap px-2 py-0.5 bg-amber-300 font-bold rounded border border-slate-800 text-[11px]">
+                                        {highlightMatch(a.license_plate, allocSearch)}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-2.5 max-w-[240px] align-middle">
+                                      {a.is_borrowed || borrowParts.length > 0 ? (
+                                        <div className="flex flex-col gap-1">
+                                          {(borrowParts.length > 0
+                                            ? borrowParts
+                                            : ['Mượn liên nhóm']
+                                          ).map((part, idx) => (
+                                            <span
+                                              key={idx}
+                                              className="inline-block px-2 py-0.5 bg-indigo-100 text-indigo-900 border border-indigo-200 rounded font-semibold text-[11px] leading-snug break-words"
+                                            >
+                                              {highlightMatch(part, allocSearch)}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      ) : (
+                                        <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded font-semibold text-[11px]">
+                                          Nội bộ nhóm
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-2.5 font-bold text-emerald-700 whitespace-nowrap align-middle">
+                                      <div>{a.student_count} HV</div>
+                                      {Number(a.combined_used_on_date || a.student_count) >
+                                        Number(a.student_count) && (
+                                        <div className="text-[10px] font-semibold text-indigo-700">
+                                          Ghép: {a.combined_used_on_date}/{a.max_quota || 5} HV
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-2.5 whitespace-nowrap align-middle">
+                                      {!isFullOnDate ? (
+                                        <div>
+                                          <div className="font-bold text-blue-800">
+                                            {formatDateVN(a.next_eligible_date)}
+                                          </div>
+                                          <div className="text-[10px] font-semibold text-blue-600">
+                                            Còn{' '}
+                                            {a.remaining_on_date ??
+                                              (a.max_quota || 5) - a.student_count}{' '}
+                                            HV
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <div>
+                                          <div className="text-slate-600 font-semibold text-[11px]">
+                                            Đã đủ {a.max_quota || 5} HV
+                                          </div>
+                                          <div className="text-[10px] text-slate-400 italic">
+                                            Chờ quay đầu 6T
+                                          </div>
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-2.5 whitespace-nowrap align-middle">
+                                      <div className="font-bold text-emerald-800">
+                                        {formatDateVN(a.turnaround_date)}
+                                      </div>
+                                      {hasCustomClosing && (
+                                        <div className="text-[10px] font-semibold text-purple-700">
+                                          BG: {formatDateVN(a.closing_date)}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-2.5 text-right whitespace-nowrap align-middle">
+                                      <div className="inline-flex items-center gap-1">
+                                        <button
+                                          onClick={() => {
+                                            setAllocForm({
+                                              id: a.id,
+                                              course_id: a.course_id,
+                                              allocating_group_id:
+                                                a.allocating_group_id || a.group_id,
+                                              teacher_id: a.teacher_id,
+                                              vehicle_id: a.vehicle_id,
+                                              student_count: a.student_count,
+                                              closing_date: a.closing_date
+                                                ? formatDateVN(a.closing_date)
+                                                : '',
+                                              notes: a.notes || '',
+                                            });
+                                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                                          }}
+                                          className="px-2 py-1 bg-blue-100 hover:bg-blue-200 text-blue-800 font-bold rounded cursor-pointer text-[11px]"
+                                        >
+                                          Sửa
+                                        </button>
+                                        <button
+                                          onClick={() => handleDeleteAllocation(a.id)}
+                                          className="px-2 py-1 bg-red-100 hover:bg-red-200 text-red-700 font-bold rounded cursor-pointer text-[11px]"
+                                        >
+                                          Xóa
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                            <tfoot>
+                              <tr className="bg-slate-50 border-t border-slate-200 font-bold text-slate-800">
+                                <td
+                                  colSpan={4}
+                                  className="px-2.5 py-2 text-right text-[11px] uppercase tracking-wide text-slate-600"
+                                >
+                                  Tổng khóa {courseGroup.course_name} ({courseGroup.items.length}{' '}
+                                  lượt lên):
+                                </td>
+                                <td className="px-2.5 py-2 text-emerald-800 font-black whitespace-nowrap">
+                                  {courseGroup.totalStudents} HV
+                                </td>
+                                <td
+                                  colSpan={3}
+                                  className="px-2.5 py-2 text-[11px] text-slate-500 font-medium"
+                                >
+                                  {courseGroup.borrowedCount > 0
+                                    ? `Gồm ${courseGroup.borrowedCount} lượt mượn GV/Xe liên nhóm`
+                                    : 'Tất cả lên khóa nội bộ nhóm'}
+                                </td>
+                              </tr>
+                            </tfoot>
+                          </table>
+                        </div>
                       )}
-                    </td>
-                    <td className="p-3 font-bold text-emerald-800 whitespace-nowrap">
-                      {formatDateVN(a.turnaround_date)}
-                    </td>
-                    <td className="p-3 text-right space-x-1.5">
-                      <button
-                        onClick={() =>
-                          setAllocForm({
-                            id: a.id,
-                            course_id: a.course_id,
-                            teacher_id: a.teacher_id,
-                            student_count: a.student_count,
-                            closing_date: a.closing_date ? formatDateVN(a.closing_date) : '',
-                            notes: a.notes || '',
-                          })
-                        }
-                        className="px-2.5 py-1 bg-blue-100 hover:bg-blue-200 text-blue-800 font-bold rounded"
-                      >
-                        Sửa
-                      </button>
-                      <button
-                        onClick={() => handleDeleteAllocation(a.id)}
-                        className="px-2.5 py-1 bg-red-100 hover:bg-red-200 text-red-700 font-bold rounded"
-                      >
-                        Xóa
-                      </button>
-                    </td>
-                  </tr>
-                )))}
-              </tbody>
-            </table>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
-        </div>
       </div>
     )}
       <ResetPasswordModal

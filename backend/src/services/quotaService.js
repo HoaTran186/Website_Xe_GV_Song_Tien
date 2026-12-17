@@ -117,14 +117,25 @@ function calculateTeacherQuotaStatus(teacher, allocations, referenceDateStr) {
   const lastAllocation =
     activeAllocations.length > 0 ? activeAllocations[activeAllocations.length - 1] : null;
 
-  // Tìm đợt lên khóa gần ngày refDate nhất trong cửa sổ 6 tuần
+  // Phân tách các lượt lên khóa trong cửa sổ 6 tuần thành:
+  // - sameDateAllocations: các bản ghi CÙNG NGÀY khai giảng refDate (VD: 2 nhóm chia nhau mượn ghép 1 GV & 1 Xe trong cùng khóa: 3 HV + 2 HV = 5 HV)
+  // - otherDateAllocations: các đợt lên khóa ở NGÀY KHÁC trong vòng 6 tuần
+  const sameDateAllocations = activeAllocations.filter((a) => a.opening_date === refDate);
+  const otherDateAllocations = activeAllocations.filter((a) => a.opening_date !== refDate);
+  const distinctOtherDates = [...new Set(otherDateAllocations.map((a) => a.opening_date))];
+
+  // Tìm đợt lên khóa ở ngày gần refDate nhất (ưu tiên xét ngày khác cho quy tắc 3 tuần / 6 tuần)
   const closestAllocation =
     activeAllocations.length > 0
       ? [...activeAllocations].sort((a, b) => a.abs_diff_days - b.abs_diff_days)[0]
       : null;
+  const closestOtherAllocation =
+    otherDateAllocations.length > 0
+      ? [...otherDateAllocations].sort((a, b) => a.abs_diff_days - b.abs_diff_days)[0]
+      : null;
 
   const lastOpeningDate = lastAllocation ? lastAllocation.opening_date : null;
-  // Mốc +3 tuần chỉ áp dụng khi số học viên đã lên NHỎ HƠN 5 (còn lại remainingQuota > 0 để lên tiếp cho đủ 5 HV).
+  // Mốc +3 tuần chỉ áp dụng khi số học viên đã lên NHỎ HƠN định mức (còn lại remainingQuota > 0 để lên tiếp cho đủ 5 HV).
   // Nếu đã lên đủ 5 học viên (remainingQuota === 0) thì không có mốc +3 tuần mà bắt buộc quay đầu là 6 tuần (+42 ngày).
   const nextEligibleDate =
     lastAllocation && remainingQuota > 0 ? addDays(lastAllocation.opening_date, 21) : null;
@@ -136,8 +147,8 @@ function calculateTeacherQuotaStatus(teacher, allocations, referenceDateStr) {
   let statusMessage = `Sẵn sàng khai giảng tối đa ${maxQuota} học viên (1 xe - 1 GV).`;
 
   if (activeAllocations.length > 0) {
-    // Trường hợp 1: Đã lên đủ 5 HV (remainingQuota === 0) hoặc đã lên đủ 2 đợt trong chu kỳ 6 tuần -> BẮT BUỘC CHỜ ĐỦ 6 TUẦN!
-    if (remainingQuota === 0 || activeAllocations.length >= 2) {
+    // Trường hợp 1: Đã lên đủ định mức (5/5 HV) hoặc đã có từ 2 ngày khai giảng KHÁC nhau trong chu kỳ 6 tuần -> BẮT BUỘC CHỜ ĐỦ 6 TUẦN!
+    if (remainingQuota === 0 || distinctOtherDates.length >= 2) {
       canEnroll = false;
       statusCode = 'FULL_WAIT_6_WEEKS';
       const conflictDates = activeAllocations
@@ -149,18 +160,22 @@ function calculateTeacherQuotaStatus(teacher, allocations, referenceDateStr) {
       } else {
         statusMessage = `Không thể lên khóa vì chưa đủ 6 tuần! Đã lên ${usedQuota}/${maxQuota} HV vào ngày ${conflictDates}. Phải chờ đủ 6 tuần (đến ngày ${formatDateVN(latestTurnaroundDate)}) mới được quay đầu khai giảng lại.`;
       }
-    } else if (usedQuota > 0 && remainingQuota > 0) {
-      // Trường hợp 2: Mới lên 1 phần (ví dụ 3 HV, còn lại 2 HV)
-      // Kiểm tra khoảng cách so với đợt đã lên có đủ 3 tuần (21 ngày) chưa
-      if (closestAllocation.abs_diff_days < 21) {
+    } else if (otherDateAllocations.length === 0 && sameDateAllocations.length > 0) {
+      // Trường hợp 2: Mới lên 1 phần (VD 3/5 HV) TRONG CHÍNH NGÀY/KHÓA refDate -> CHO PHÉP nhóm khác mượn ghép hoặc lên thêm tối đa phần còn lại (VD 2 HV) miễn tổng <= 5 HV!
+      canEnroll = true;
+      statusCode = 'READY_SAME_COURSE_SHARE';
+      statusMessage = `Đã lên ${usedQuota}/${maxQuota} HV trong ngày ${formatDateVN(refDate)}. Vẫn có thể lên thêm hoặc cho nhóm khác mượn ghép tối đa ${remainingQuota} HV còn lại trong cùng khóa/ngày ${formatDateVN(refDate)} (miễn tổng không vượt quá ${maxQuota} HV).`;
+    } else if (closestOtherAllocation) {
+      // Trường hợp 3: Đã lên 1 phần ở 1 ngày khai giảng KHÁC (còn remainingQuota > 0) -> Kiểm tra đủ 3 tuần (21 ngày) chưa
+      if (closestOtherAllocation.abs_diff_days < 21) {
         canEnroll = false;
         statusCode = 'COOLDOWN_WAIT_3_WEEKS';
-        const allowed3WDate = addDays(closestAllocation.opening_date, 21);
-        statusMessage = `Chưa đủ 3 tuần & 6 tuần! Đã lên ${usedQuota}/${maxQuota} HV vào ngày ${formatDateVN(closestAllocation.opening_date)} (còn lại ${remainingQuota} HV). Phải cách tối thiểu 3 tuần (từ ngày ${formatDateVN(allowed3WDate)}) mới được lên tiếp ${remainingQuota} HV còn lại, hoặc chờ đủ 6 tuần (${formatDateVN(latestTurnaroundDate)}) để quay đầu 5 HV.`;
+        const allowed3WDate = addDays(closestOtherAllocation.opening_date, 21);
+        statusMessage = `Chưa đủ 3 tuần & 6 tuần! Đã lên ${usedQuota}/${maxQuota} HV vào ngày ${formatDateVN(closestOtherAllocation.opening_date)} (còn lại ${remainingQuota} HV). Phải cách tối thiểu 3 tuần (từ ngày ${formatDateVN(allowed3WDate)}) mới được lên tiếp ${remainingQuota} HV còn lại, hoặc chờ đủ 6 tuần (${formatDateVN(latestTurnaroundDate)}) để quay đầu ${maxQuota} HV.`;
       } else {
         canEnroll = true;
         statusCode = 'READY_REMAINING_AFTER_3_WEEKS';
-        statusMessage = `Đã qua 3 tuần kể từ khóa ${formatDateVN(closestAllocation.opening_date)} (đã lên ${usedQuota} HV, chưa đủ 6 tuần nên chưa quay đầu 5 HV). Hiện chỉ được phép lên tiếp tối đa ${remainingQuota} HV còn lại (Đủ 6 tuần quay đầu vào ${formatDateVN(earliestTurnaroundDate)}).`;
+        statusMessage = `Đã qua 3 tuần kể từ khóa ${formatDateVN(closestOtherAllocation.opening_date)} (đã lên ${usedQuota}/${maxQuota} HV, chưa đủ 6 tuần nên chưa quay đầu ${maxQuota} HV). Hiện chỉ được phép lên tiếp tối đa ${remainingQuota} HV còn lại (Đủ 6 tuần quay đầu vào ${formatDateVN(earliestTurnaroundDate)}).`;
       }
     }
   }

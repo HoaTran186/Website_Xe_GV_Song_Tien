@@ -200,19 +200,24 @@ export default function VehicleSearchTab() {
                                 </div>
                               </td>
                               <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap">
-                                {h.student_count} học viên
+                                <div>{h.student_count} học viên</div>
+                                {Number(h.combined_used_on_date || h.student_count) > Number(h.student_count) && (
+                                  <div className="text-[10px] font-semibold text-indigo-700">
+                                    Tổng ghép khóa: {h.combined_used_on_date}/{item.max_quota || 5} HV
+                                  </div>
+                                )}
                               </td>
                               <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
-                                {h.student_count < (item.max_quota || 5) ? (
+                                {Number(h.combined_used_on_date ?? h.student_count) < (item.max_quota || 5) ? (
                                   <span className="font-semibold text-blue-800">
                                     {formatDateVN(h.next_eligible_date)}{' '}
                                     <span className="text-[11px] text-slate-500">
-                                      (Lên tiếp {(item.max_quota || 5) - h.student_count} HV)
+                                      (Lên tiếp {h.remaining_on_date ?? (item.max_quota || 5) - h.student_count} HV)
                                     </span>
                                   </span>
                                 ) : (
-                                  <span className="text-slate-400 italic">
-                                    Đã đủ 5 HV (Chờ 6 tuần)
+                                  <span className="text-slate-500 font-medium italic">
+                                    Đã đủ {item.max_quota || 5} HV (Quay đầu 6 tuần)
                                   </span>
                                 )}
                               </td>

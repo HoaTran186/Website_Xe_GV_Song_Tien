@@ -100,5 +100,5 @@ export function getCoursePatternLabel(vehicleClass) {
   if (norm === 'B2') return 'Khóa BK... (Hạng B2)';
   if (norm === 'C1') return 'Khóa C1K... (Hạng C1)';
   if (norm === 'C') return 'Khóa CK... (Hạng C)';
-  return `Khóa Hạng ${norm || 'B2'}`;
+  return norm ? `Khóa Hạng ${norm}` : 'Theo hạng xe mượn';
 }

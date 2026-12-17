@@ -1,6 +1,6 @@
 const { getDb, normalizePlate } = require('../db/database');
 const { runSeed } = require('../db/seed');
-const { addDays } = require('../services/quotaService');
+const { addDays, formatDateVN } = require('../services/quotaService');
 const { normalizeTrainingCenter, validateCenterCapacity } = require('../services/capacityService');
 const { renumberCourses, renumberTableIds } = require('../services/idSequenceService');
 
@@ -23,11 +23,61 @@ function parseBooleanHKD(val) {
   return 1;
 }
 
+function normalizeHeaderKey(key) {
+  return String(key || '')
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function createRowAccessor(rawRow) {
+  const normalizedMap = new Map();
+  for (const [k, v] of Object.entries(rawRow || {})) {
+    const nk = normalizeHeaderKey(k);
+    if (nk && !normalizedMap.has(nk)) {
+      normalizedMap.set(nk, v);
+    }
+  }
+  return (...candidates) => {
+    for (const c of candidates) {
+      const val = normalizedMap.get(normalizeHeaderKey(c));
+      if (val !== undefined && val !== null && String(val).trim() !== '') {
+        return val;
+      }
+    }
+    return undefined;
+  };
+}
+
+function normalizeVietnameseName(val) {
+  return String(val || '')
+    .normalize('NFC')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+    .replace(/oà/g, 'òa')
+    .replace(/oá/g, 'óa')
+    .replace(/oả/g, 'ỏa')
+    .replace(/oã/g, 'õa')
+    .replace(/oạ/g, 'ọa')
+    .replace(/oè/g, 'òe')
+    .replace(/oé/g, 'óe')
+    .replace(/oẻ/g, 'ỏe')
+    .replace(/oẽ/g, 'õe')
+    .replace(/oẹ/g, 'ọe')
+    .replace(/uỳ/g, 'ùy')
+    .replace(/uý/g, 'úy')
+    .replace(/uỷ/g, 'ủy')
+    .replace(/uỹ/g, 'ũy')
+    .replace(/uỵ/g, 'ụy');
+}
+
 function normalizeDateStr(raw) {
   if (!raw) return '';
   // Nếu Excel trả về số serial date (ví dụ 46342)
   if (typeof raw === 'number' && raw > 20000 && raw < 80000) {
-    const utcDays = Math.floor(raw - 25569);
+    const utcDays = Math.floor(raw + 1e-7 - 25569);
     const d = new Date(utcDays * 86400 * 1000);
     return d.toISOString().slice(0, 10);
   }
@@ -359,97 +409,301 @@ function importByTable(req, res) {
     }
 
     if (table === 'allocations') {
+      const normalizeLoose = (val) =>
+        String(val || '')
+          .normalize('NFC')
+          .trim()
+          .toLowerCase()
+          .replace(/đ/g, 'd')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9]/g, '');
+
+      const allGroupsList = db.prepare('SELECT * FROM teacher_groups').all();
+      const allCoursesList = db.prepare('SELECT * FROM opening_courses').all();
+      const allTeachersList = db
+        .prepare(
+          `SELECT t.*, tg.name AS group_name, tg.has_business_household AS group_has_hkd,
+                  v.id AS default_vehicle_id
+           FROM teachers t
+           JOIN teacher_groups tg ON tg.id = t.group_id
+           LEFT JOIN vehicles v ON v.teacher_id = t.id`
+        )
+        .all();
+      let borrowedCount = 0;
+
       for (let i = 0; i < rows.length; i++) {
-        const r = rows[i] || {};
-        const rawDate =
-          r.opening_date ?? r['Ngày khai giảng'] ?? r['Ngày'] ?? '';
+        const getVal = createRowAccessor(rows[i]);
+        const rawDate = getVal('opening_date', 'Ngày khai giảng', 'Ngày');
         const openingDate = normalizeDateStr(rawDate);
         const courseName = String(
-          r.course_name ?? r['Tên khóa khai giảng'] ?? r['Tên khóa'] ?? ''
+          getVal('course_name', 'Tên khóa khai giảng', 'Tên khóa', 'Khóa khai giảng', 'Khóa') ?? ''
+        ).trim();
+        const groupName = String(
+          getVal(
+            'group_name',
+            'allocating_group_name',
+            'Nhóm giáo viên',
+            'Nhóm lên khóa',
+            'Nhóm GV',
+            'Tên nhóm',
+            'Nhóm'
+          ) ?? ''
         ).trim();
         const plate = String(
-          r.license_plate ?? r['Biển số xe'] ?? r['Biển số'] ?? r['Xe'] ?? ''
+          getVal('license_plate', 'Biển số xe', 'Biển số', 'Xe') ?? ''
         ).trim();
         const teacherName = String(
-          r.teacher_name ?? r['Tên giáo viên'] ?? r['Giáo viên'] ?? ''
+          getVal('teacher_name', 'Tên giáo viên', 'Họ tên giáo viên', 'Giáo viên') ?? ''
         ).trim();
         const studentCount = Number(
-          r.student_count ?? r['Số học viên lên'] ?? r['Số học viên'] ?? r['Số HV'] ?? 0
+          getVal('student_count', 'Số học viên lên', 'Số học viên', 'Số HV') ?? 0
         );
-        const notes = String(r.notes ?? r['Ghi chú'] ?? '').trim();
+        const rawClosingDate = getVal('closing_date', 'Ngày bế giảng');
+        const rowClosingDate = normalizeDateStr(rawClosingDate);
+        const notes = String(getVal('notes', 'Ghi chú') ?? '').trim();
 
-        if (!openingDate && !plate && !teacherName) continue;
+        if (!openingDate && !courseName && !plate && !teacherName) continue;
         if (!studentCount || studentCount < 1) {
           errors.push(`Dòng ${i + 1}: Số học viên không hợp lệ`);
           continue;
         }
 
-        // 1. Tìm hoặc tạo khóa khai giảng theo ngày
+        // 1. Tìm khóa khai giảng ưu tiên khớp cả Tên khóa + Ngày khai giảng (tránh lấy nhầm khi có nhiều khóa cùng ngày)
         let course = null;
-        if (openingDate) {
+        const normCourseName = normalizeLoose(courseName);
+
+        if (courseName && openingDate) {
+          course =
+            allCoursesList.find(
+              (c) =>
+                c.opening_date === openingDate &&
+                (c.course_name.trim().toLowerCase() === courseName.toLowerCase() ||
+                  normalizeLoose(c.course_name) === normCourseName)
+            ) || null;
+        }
+        if (!course && courseName) {
+          course =
+            allCoursesList.find(
+              (c) =>
+                c.course_name.trim().toLowerCase() === courseName.toLowerCase() ||
+                normalizeLoose(c.course_name) === normCourseName
+            ) || null;
+        }
+        // Chỉ fallback tìm theo ngày khi file KHÔNG ghi Tên khóa khai giảng (tránh đổ nhầm sang khóa khác cùng ngày)
+        if (!course && !courseName && openingDate) {
+          course = allCoursesList.find((c) => c.opening_date === openingDate) || null;
+        }
+        if (!course && openingDate) {
+          const cInfo = db
+            .prepare(
+              'INSERT INTO opening_courses (course_name, opening_date, closing_date) VALUES (?, ?, ?)'
+            )
+            .run(courseName || `Khóa ngày ${openingDate}`, openingDate, rowClosingDate || '');
           course = db
-            .prepare('SELECT * FROM opening_courses WHERE opening_date = ?')
-            .get(openingDate);
-          if (!course) {
-            const cInfo = db
-              .prepare(
-                'INSERT INTO opening_courses (course_name, opening_date) VALUES (?, ?)'
-              )
-              .run(courseName || `Khóa ngày ${openingDate}`, openingDate);
-            course = db
-              .prepare('SELECT * FROM opening_courses WHERE id = ?')
-              .get(cInfo.lastInsertRowid);
-          }
-        } else if (courseName) {
-          course = db
-            .prepare('SELECT * FROM opening_courses WHERE LOWER(course_name) = LOWER(?)')
-            .get(courseName);
+            .prepare('SELECT * FROM opening_courses WHERE id = ?')
+            .get(cInfo.lastInsertRowid);
+          allCoursesList.push(course);
         }
 
         if (!course) {
-          errors.push(`Dòng ${i + 1}: Không xác định được Ngày khai giảng`);
+          errors.push(`Dòng ${i + 1}: Không xác định được Khóa / Ngày khai giảng`);
           continue;
         }
 
-        // 2. Tìm giáo viên & xe theo biển số xe (ưu tiên) hoặc tên giáo viên
-        let teacherRow = null;
+        // 2. Xác định Nhóm giáo viên đứng tên lên khóa (cột "Nhóm giáo viên") trước để ưu tiên khi trùng tên GV
+        let allocatingGroup = null;
+        if (groupName) {
+          const normGrp = normalizeLoose(groupName);
+          allocatingGroup =
+            allGroupsList.find(
+              (g) =>
+                g.name.trim().toLowerCase() === groupName.toLowerCase() ||
+                normalizeLoose(g.name) === normGrp
+            ) || null;
+
+          if (!allocatingGroup) {
+            errors.push(`Dòng ${i + 1}: Không tìm thấy Nhóm giáo viên "${groupName}"`);
+            continue;
+          }
+        }
+
+        // 3. Tìm ĐỘC LẬP Xe (theo Biển số xe) và Giáo viên (theo Tên GV, chuẩn Unicode tiếng Việt)
+        let chosenVehicle = null;
         if (plate) {
           const normP = normalizePlate(plate);
-          teacherRow = db
+          chosenVehicle = db
             .prepare(
-              `SELECT t.*, tg.has_business_household AS group_has_hkd, v.id AS vehicle_id
+              `SELECT v.*, COALESCE(v.group_id, t.group_id) AS effective_group_id,
+                      tg.name AS vehicle_group_name, t.full_name AS owner_teacher_name
                FROM vehicles v
-               JOIN teachers t ON t.id = v.teacher_id
-               JOIN teacher_groups tg ON tg.id = t.group_id
+               LEFT JOIN teachers t ON t.id = v.teacher_id
+               LEFT JOIN teacher_groups tg ON tg.id = COALESCE(v.group_id, t.group_id)
                WHERE v.normalized_plate = ?`
             )
             .get(normP);
         }
-        if (!teacherRow && teacherName) {
-          teacherRow = db
-            .prepare(
-              `SELECT t.*, tg.has_business_household AS group_has_hkd, v.id AS vehicle_id
-               FROM teachers t
-               JOIN teacher_groups tg ON tg.id = t.group_id
-               LEFT JOIN vehicles v ON v.teacher_id = t.id
-               WHERE LOWER(t.full_name) = LOWER(?)`
-            )
-            .get(teacherName);
+
+        let teacherRow = null;
+        if (teacherName) {
+          const normTeacherVN = normalizeVietnameseName(teacherName);
+          let candidates = allTeachersList.filter(
+            (t) => normalizeVietnameseName(t.full_name) === normTeacherVN
+          );
+          if (candidates.length === 0) {
+            const looseTeacher = normalizeLoose(teacherName);
+            candidates = allTeachersList.filter(
+              (t) => normalizeLoose(t.full_name) === looseTeacher
+            );
+          }
+          if (candidates.length === 1) {
+            teacherRow = candidates[0];
+          } else if (candidates.length > 1) {
+            teacherRow =
+              (chosenVehicle &&
+                candidates.find((t) => Number(t.id) === Number(chosenVehicle.teacher_id))) ||
+              (allocatingGroup &&
+                candidates.find((t) => Number(t.group_id) === Number(allocatingGroup.id))) ||
+              candidates[0];
+          }
         }
 
-        if (!teacherRow || !teacherRow.vehicle_id) {
+        // Fallback CHỈ KHI để trống Tên GV -> lấy GV chủ xe
+        if (!teacherRow && !teacherName && chosenVehicle && chosenVehicle.teacher_id) {
+          teacherRow =
+            allTeachersList.find((t) => Number(t.id) === Number(chosenVehicle.teacher_id)) || null;
+        }
+
+        // Fallback CHỈ KHI để trống Biển số xe -> lấy xe mặc định của GV
+        if (!chosenVehicle && !plate && teacherRow && teacherRow.default_vehicle_id) {
+          chosenVehicle = db
+            .prepare(
+              `SELECT v.*, COALESCE(v.group_id, t.group_id) AS effective_group_id,
+                      tg.name AS vehicle_group_name, t.full_name AS owner_teacher_name
+               FROM vehicles v
+               LEFT JOIN teachers t ON t.id = v.teacher_id
+               LEFT JOIN teacher_groups tg ON tg.id = COALESCE(v.group_id, t.group_id)
+               WHERE v.id = ?`
+            )
+            .get(teacherRow.default_vehicle_id);
+        }
+
+        if (!teacherRow) {
+          errors.push(`Dòng ${i + 1}: Không tìm thấy Giáo viên "${teacherName || plate}"`);
+          continue;
+        }
+        if (!chosenVehicle) {
+          errors.push(`Dòng ${i + 1}: Không tìm thấy Biển số xe "${plate || teacherName}"`);
+          continue;
+        }
+
+        const finalAllocatingGroupId = allocatingGroup
+          ? Number(allocatingGroup.id)
+          : Number(teacherRow.group_id);
+        const allocatingGroupHasHKD = allocatingGroup
+          ? Boolean(allocatingGroup.has_business_household)
+          : Boolean(teacherRow.group_has_hkd);
+
+        // 4. Tự động phát hiện Mượn Giáo Viên hoặc Mượn Xe liên nhóm
+        const borrowReasons = [];
+        if (Number(teacherRow.group_id) !== Number(finalAllocatingGroupId)) {
+          borrowReasons.push(
+            `Mượn tên GV ${teacherRow.full_name} (thuộc ${teacherRow.group_name})`
+          );
+        }
+        if (
+          chosenVehicle.effective_group_id &&
+          Number(chosenVehicle.effective_group_id) !== Number(finalAllocatingGroupId)
+        ) {
+          borrowReasons.push(
+            `Mượn Xe ${chosenVehicle.license_plate} (thuộc ${
+              chosenVehicle.vehicle_group_name || 'nhóm khác'
+            })`
+          );
+        } else if (
+          chosenVehicle.teacher_id &&
+          Number(chosenVehicle.teacher_id) !== Number(teacherRow.id)
+        ) {
+          borrowReasons.push(
+            `Ghép Xe ${chosenVehicle.license_plate} (của GV ${chosenVehicle.owner_teacher_name})`
+          );
+        }
+
+        const isBorrowed = borrowReasons.length > 0 ? 1 : 0;
+        const borrowNote = borrowReasons.join(' • ');
+        if (isBorrowed) borrowedCount += 1;
+
+        const effectiveClosing = rowClosingDate || course.closing_date || '';
+
+        // 5. Tìm bản ghi trùng khớp theo CẢ (Khóa + Nhóm lên khóa + Giáo viên + Xe)
+        // để cho phép nhiều nhóm cùng mượn ghép 1 GV & 1 Xe trong cùng một khóa (VD: TT 3 HV + MTQDL 2 HV = 5 HV) mà KHÔNG ghi đè lên nhau!
+        const existingAlloc = db
+          .prepare(
+            `SELECT * FROM course_allocations
+             WHERE course_id = ?
+               AND teacher_id = ?
+               AND vehicle_id = ?
+               AND (allocating_group_id = ? OR (allocating_group_id IS NULL AND ? = ?))`
+          )
+          .get(
+            course.id,
+            teacherRow.id,
+            chosenVehicle.id,
+            finalAllocatingGroupId,
+            finalAllocatingGroupId,
+            Number(teacherRow.group_id)
+          );
+
+        // 5.1. Kiểm tra tổng số HV của Giáo viên và của Xe trong cùng khóa/ngày không vượt quá định mức (mặc định 5 HV)
+        const maxQuota = Number(chosenVehicle.max_quota) || 5;
+        const excludeId = existingAlloc ? Number(existingAlloc.id) : null;
+
+        const teacherSameCourseUsed = Number(
+          db
+            .prepare(
+              `SELECT COALESCE(SUM(ca.student_count), 0) AS total
+               FROM course_allocations ca
+               JOIN opening_courses oc ON oc.id = ca.course_id
+               WHERE ca.teacher_id = ?
+                 AND (ca.course_id = ? OR oc.opening_date = ?)
+                 AND (? IS NULL OR ca.id != ?)`
+            )
+            .get(teacherRow.id, course.id, course.opening_date, excludeId, excludeId).total
+        );
+        if (teacherSameCourseUsed + studentCount > maxQuota) {
           errors.push(
-            `Dòng ${i + 1}: Không tìm thấy Giáo viên/Xe (${plate || teacherName})`
+            `Dòng ${i + 1}: Giáo viên "${teacherRow.full_name}" đã lên ${teacherSameCourseUsed}/${maxQuota} HV trong khóa/ngày ${formatDateVN(course.opening_date)}, thêm ${studentCount} HV sẽ vượt định mức ${maxQuota} HV`
           );
           continue;
         }
 
+        const vehicleSameCourseUsed = Number(
+          db
+            .prepare(
+              `SELECT COALESCE(SUM(ca.student_count), 0) AS total
+               FROM course_allocations ca
+               JOIN opening_courses oc ON oc.id = ca.course_id
+               WHERE ca.vehicle_id = ?
+                 AND (ca.course_id = ? OR oc.opening_date = ?)
+                 AND (? IS NULL OR ca.id != ?)`
+            )
+            .get(chosenVehicle.id, course.id, course.opening_date, excludeId, excludeId).total
+        );
+        if (vehicleSameCourseUsed + studentCount > maxQuota) {
+          errors.push(
+            `Dòng ${i + 1}: Xe "${chosenVehicle.license_plate}" đã lên ${vehicleSameCourseUsed}/${maxQuota} HV trong khóa/ngày ${formatDateVN(course.opening_date)}, thêm ${studentCount} HV sẽ vượt định mức ${maxQuota} HV`
+          );
+          continue;
+        }
+
+        // 5.2. Kiểm tra định mức lưu lượng 1.000 (TT Chính) / 250 (TT Thuê)
         const capCheck = validateCenterCapacity({
           db,
           trainingCenter: course.training_center || 'MAIN',
           openingDate: course.opening_date,
-          closingDate: course.closing_date || '',
+          closingDate: effectiveClosing,
           requestedStudents: studentCount,
+          excludeAllocationId: excludeId,
         });
         if (!capCheck.valid) {
           errors.push(`Dòng ${i + 1}: ${capCheck.error}`);
@@ -457,36 +711,44 @@ function importByTable(req, res) {
         }
 
         const hasHKDWarning =
-          !teacherRow.has_business_household || !teacherRow.group_has_hkd ? 1 : 0;
-
-        // Kiểm tra xem đã có bản ghi lên khóa của GV này trong khóa này chưa
-        const existingAlloc = db
-          .prepare(
-            'SELECT * FROM course_allocations WHERE course_id = ? AND teacher_id = ?'
-          )
-          .get(course.id, teacherRow.id);
+          !teacherRow.has_business_household || !allocatingGroupHasHKD ? 1 : 0;
 
         if (existingAlloc) {
           db.prepare(
             `UPDATE course_allocations
-             SET student_count = ?, notes = ?, had_business_household_warning = ?
+             SET allocating_group_id = ?, student_count = ?, closing_date = ?,
+                 had_business_household_warning = ?, is_borrowed = ?, borrow_note = ?, notes = ?
              WHERE id = ?`
-          ).run(studentCount, notes || existingAlloc.notes, hasHKDWarning, existingAlloc.id);
+          ).run(
+            finalAllocatingGroupId,
+            studentCount,
+            effectiveClosing,
+            hasHKDWarning,
+            isBorrowed,
+            borrowNote,
+            notes || existingAlloc.notes,
+            existingAlloc.id
+          );
           updated += 1;
         } else {
           db.prepare(
             `INSERT INTO course_allocations (
-               course_id, teacher_id, vehicle_id, student_count,
-               next_eligible_date, turnaround_date, had_business_household_warning, notes
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+               course_id, allocating_group_id, teacher_id, vehicle_id, student_count,
+               closing_date, next_eligible_date, turnaround_date, had_business_household_warning,
+               is_borrowed, borrow_note, notes
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).run(
             course.id,
+            finalAllocatingGroupId,
             teacherRow.id,
-            teacherRow.vehicle_id,
+            chosenVehicle.id,
             studentCount,
+            effectiveClosing,
             addDays(course.opening_date, 21),
             addDays(course.opening_date, 42),
             hasHKDWarning,
+            isBorrowed,
+            borrowNote,
             notes
           );
           created += 1;
@@ -498,9 +760,12 @@ function importByTable(req, res) {
 
       return res.json({
         success: true,
-        message: `[Bảng Bản Ghi Lên Khóa] Nhập thành công: Thêm mới ${created} bản ghi, Cập nhật ${updated} bản ghi.${
-          errors.length ? ` (${errors.length} dòng bỏ qua: ${errors.slice(0, 2).join('; ')})` : ''
+        message: `[Bảng Bản Ghi Lên Khóa] Nhập thành công: Thêm mới ${created} bản ghi, Cập nhật ${updated} bản ghi${
+          borrowedCount > 0 ? ` • Tự động phát hiện ${borrowedCount} lượt mượn GV/Xe` : ''
+        }.${
+          errors.length ? ` (${errors.length} dòng bỏ qua: ${errors.slice(0, 5).join('; ')})` : ''
         }`,
+        borrowed_count: borrowedCount,
         errors,
       });
     }

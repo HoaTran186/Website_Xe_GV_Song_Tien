@@ -118,6 +118,9 @@ export const api = {
     request(`/allocations/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteAllocation: (id) => request(`/allocations/${id}`, { method: 'DELETE' }),
 
+  // Health / Version check
+  getHealth: () => request('/health'),
+
   // Admin Data Management
   exportAllData: () => request('/admin/export'),
   resetSeedData: () => request('/admin/reset-seed', { method: 'POST' }),

@@ -220,6 +220,10 @@ export default function CourseAllocationTab({
     normalizeVehicleClass(currentVehicle.vehicle_class) === detectedCourseClass;
 
   const canBothEnroll = canTeacherEnroll && canVehicleEnroll && vehicleMatchesCourseClass;
+  const effectiveRemainingQuota = Math.min(
+    Number(currentTeacher?.quota_status?.remaining_quota ?? 5),
+    Number(currentVehicle?.quota_status?.remaining_quota ?? currentTeacher?.quota_status?.remaining_quota ?? 5)
+  );
 
   // Danh sách hiển thị ở Bảng Khu vực 2 (lọc theo hạng khóa B1/B2/C1 + đủ điều kiện ngày)
   const tableTeachers = teachersWithQuota.filter((t) => {
@@ -316,7 +320,7 @@ export default function CourseAllocationTab({
           res.borrow_note ? `[${res.borrow_note}] • ` : ''
         }Số lượng còn lại khai giảng: ${res.updated_quota_status.remaining_quota} HV (${
           res.updated_quota_status.remaining_quota > 0
-            ? `Mở khóa tiếp sau 3 tuần: ${formatDateVN(res.next_eligible_date)}`
+            ? `Có thể mượn ghép thêm tối đa ${res.updated_quota_status.remaining_quota} HV trong cùng khóa này, hoặc lên khóa khác sau 3 tuần: ${formatDateVN(res.next_eligible_date)}`
             : `Đã đủ 5 HV — Quay đầu 6 tuần: ${formatDateVN(res.turnaround_date)}`
         }).`
       );
@@ -596,7 +600,7 @@ export default function CourseAllocationTab({
           >
             {/* Hàng 1: Khóa & Nhóm */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   1. Khóa Khai Giảng *
                 </label>
@@ -608,7 +612,7 @@ export default function CourseAllocationTab({
                     setPendingHKDWarning(null);
                     setErrorMsg(null);
                   }}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold bg-blue-50/50 text-blue-950 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold bg-blue-50/50 text-blue-950 focus:outline-none focus:ring-2 focus:ring-blue-500 truncate"
                 >
                   {courses.map((c) => {
                     const cClass = detectCourseClass(c.course_name);
@@ -623,7 +627,7 @@ export default function CourseAllocationTab({
                 </select>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   2. Nhóm Lên Khóa *
                 </label>
@@ -633,7 +637,7 @@ export default function CourseAllocationTab({
                     setAllocatingGroupId(e.target.value);
                     setPendingHKDWarning(null);
                   }}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 truncate"
                 >
                   {groupsWithQuota.map((g) => (
                     <option key={g.id} value={g.id}>
@@ -646,7 +650,7 @@ export default function CourseAllocationTab({
 
             {/* Hàng 2: Giáo Viên & Xe */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
                   <span>3. Giáo Viên *</span>
                   {effectiveClassFilter && (
@@ -675,7 +679,7 @@ export default function CourseAllocationTab({
                       }
                     }
                   }}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 truncate"
                 >
                   {selectableTeachers.length === 0 && (
                     <option value="">
@@ -709,7 +713,7 @@ export default function CourseAllocationTab({
                 </select>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
                   <span>4. Xe Tập Lái *</span>
                   {effectiveClassFilter && (
@@ -724,7 +728,7 @@ export default function CourseAllocationTab({
                     setSelectedVehicleId(e.target.value);
                     setPendingHKDWarning(null);
                   }}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 truncate"
                 >
                   {selectableVehicles.length === 0 && (
                     <option value="">
@@ -830,7 +834,7 @@ export default function CourseAllocationTab({
                     </span>
                   </div>
                   <span className="px-2.5 py-0.5 bg-white border border-emerald-300 rounded-full font-bold text-emerald-800 text-[11px] whitespace-nowrap shadow-2xs">
-                    Được lên: {currentTeacher.quota_status.remaining_quota} HV
+                    Được lên tối đa: {effectiveRemainingQuota} HV
                   </span>
                 </div>
               ) : (
@@ -1035,20 +1039,20 @@ export default function CourseAllocationTab({
       </div>
 
       {/* Khu vực 2: DANH SÁCH LỌC XE NÀO - HẠNG NÀO CÓ THỂ LÊN KHÓA NÀO VÀO NGÀY ĐANG CHỌN */}
-      <div className="bg-white rounded-xl shadow-sm border-2 border-emerald-500 p-6">
+      <div className="bg-white rounded-xl shadow-sm border-2 border-emerald-500 p-4 sm:p-5 overflow-hidden">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4">
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2.5 py-1 bg-emerald-600 text-white text-xs font-black rounded-lg">
+              <span className="px-2.5 py-1 bg-emerald-600 text-white text-xs font-black rounded-lg whitespace-nowrap">
                 LỌC THEO NGÀY {formatDateVN(referenceDate)}
               </span>
               {effectiveClassFilter && (
-                <span className="px-2.5 py-1 bg-amber-400 text-slate-950 text-xs font-black rounded-lg border border-slate-900">
+                <span className="px-2.5 py-1 bg-amber-400 text-slate-950 text-xs font-black rounded-lg border border-slate-900 whitespace-nowrap">
                   CHỈ XE HẠNG {effectiveClassFilter} (KHÓA {activeCourse?.course_name})
                 </span>
               )}
-              <h3 className="text-base font-bold text-slate-900">
-                Danh Sách Xe & Giáo Viên{' '}
+              <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                Danh Sách Xe &amp; Giáo Viên{' '}
                 {effectiveClassFilter ? `Hạng ${effectiveClassFilter}` : 'Tất Cả Hạng'} Được Lên Khóa{' '}
                 <span className="text-blue-800">{activeCourse?.course_name}</span> (Ngày{' '}
                 <span className="text-emerald-700">{formatDateVN(referenceDate)}</span>)
@@ -1064,12 +1068,14 @@ export default function CourseAllocationTab({
           <button
             type="button"
             onClick={() => setOnlyShowEligibleOnDate(!onlyShowEligibleOnDate)}
-            className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-lg text-xs font-bold flex items-center gap-1.5 shrink-0"
+            className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition"
           >
-            <Filter className="w-3.5 h-3.5" />
-            {onlyShowEligibleOnDate
-              ? 'Xem thêm cả các Xe/GV đang chờ đủ 6T/3T'
-              : 'Chỉ hiện các Xe/GV ĐƯỢC LÊN KHÓA ngày này'}
+            <Filter className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {onlyShowEligibleOnDate
+                ? 'Xem thêm cả các Xe/GV đang chờ đủ 6T/3T'
+                : 'Chỉ hiện các Xe/GV ĐƯỢC LÊN KHÓA ngày này'}
+            </span>
           </button>
         </div>
 
@@ -1106,18 +1112,16 @@ export default function CourseAllocationTab({
             Không có Giáo viên / Xe <strong>{effectiveClassFilter ? `Hạng ${effectiveClassFilter}` : ''}</strong> nào đủ điều kiện lên khóa vào ngày <strong>{formatDateVN(referenceDate)}</strong>. Hãy chọn ngày khai giảng khác, đổi bộ lọc hạng ở trên, hoặc bấm <em>"Xem thêm cả các Xe/GV đang chờ đủ 6T/3T"</em> để xem ngày quay đầu.
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto rounded-lg border border-slate-200">
             <table className="w-full text-xs text-left border-collapse">
               <thead>
                 <tr className="bg-emerald-50 text-emerald-950 border-b border-emerald-200">
-                  <th className="py-2.5 px-3">Nhóm Giáo Viên</th>
-                  <th className="py-2.5 px-3">Giáo Viên</th>
-                  <th className="py-2.5 px-3">Biển Số Xe & Hạng</th>
+                  <th className="py-2.5 px-3">Giáo Viên &amp; Nhóm</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Biển Số &amp; Hạng</th>
                   <th className="py-2.5 px-3">Được Lên Khóa Nào?</th>
-                  <th className="py-2.5 px-3">Đã Lên (Trong 6T)</th>
-                  <th className="py-2.5 px-3">Số HV Được Lên ({formatDateVN(referenceDate)})</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Định Mức ({formatDateVN(referenceDate)})</th>
                   <th className="py-2.5 px-3">Trạng Thái Chu Kỳ 3T / 6T</th>
-                  <th className="py-2.5 px-3 text-right">Chọn Nhanh</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap w-32">Chọn Nhanh</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -1138,20 +1142,22 @@ export default function CourseAllocationTab({
                           : 'bg-red-50/40 opacity-75'
                       }
                     >
-                      <td className="py-2.5 px-3 font-semibold text-slate-800 whitespace-nowrap">
-                        {t.group_name}
+                      <td className="py-2.5 px-3 max-w-[230px] align-middle">
+                        <div className="font-bold text-slate-900 leading-snug">
+                          {t.full_name}
+                        </div>
+                        <div className="text-[11px] font-semibold text-slate-500 leading-snug mt-0.5 break-words">
+                          {t.group_name}
+                        </div>
                       </td>
-                      <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap">
-                        {t.full_name}
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
+                      <td className="py-2.5 px-3 whitespace-nowrap align-middle">
                         {t.vehicle ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <span className="inline-block whitespace-nowrap px-2.5 py-0.5 bg-amber-300 text-slate-950 font-bold rounded border border-slate-700">
+                          <div className="flex flex-col items-start gap-1">
+                            <span className="inline-block whitespace-nowrap px-2 py-0.5 bg-amber-300 text-slate-950 font-bold rounded border border-slate-700 text-[11px]">
                               {t.vehicle.license_plate}
                             </span>
                             <span
-                              className={`px-2 py-0.5 rounded font-black text-[11px] ${
+                              className={`px-2 py-0.5 rounded font-black text-[10px] ${
                                 vClass === 'B1'
                                   ? 'bg-purple-100 text-purple-900 border border-purple-300'
                                   : vClass === 'B2'
@@ -1163,53 +1169,56 @@ export default function CourseAllocationTab({
                             </span>
                           </div>
                         ) : (
-                          <span className="text-indigo-700 font-semibold italic">
+                          <span className="text-indigo-700 font-semibold italic text-[11px]">
                             Chưa có xe riêng
                           </span>
                         )}
                       </td>
-                      <td className="py-2.5 px-3">
-                        <div className="font-bold text-slate-900 whitespace-nowrap">
+                      <td className="py-2.5 px-3 max-w-[210px] align-middle">
+                        <div className="font-bold text-slate-900 leading-snug">
                           {getCoursePatternLabel(vClass)}
                         </div>
                         {matchingCourses.length > 0 && (
-                          <div className="text-[11px] text-slate-500 mt-0.5">
-                            Khóa khớp hạng:{' '}
+                          <div className="text-[11px] text-slate-500 mt-0.5 leading-snug break-words">
+                            Khớp:{' '}
                             {matchingCourses
-                              .slice(0, 3)
+                              .slice(0, 2)
                               .map((mc) => `${mc.course_name} (${formatDateVN(mc.opening_date)})`)
                               .join(', ')}
+                            {matchingCourses.length > 2 ? ` (+${matchingCourses.length - 2})` : ''}
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 font-semibold whitespace-nowrap">
-                        {q.used_quota} / {q.max_quota} HV
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
+                      <td className="py-2.5 px-3 whitespace-nowrap align-middle">
                         {q.can_enroll_on_reference_date ? (
-                          <span className="inline-block whitespace-nowrap px-3 py-1 bg-emerald-600 text-white font-bold rounded-full shadow-sm">
-                            Được lên: tối đa {q.remaining_quota} HV
+                          <span className="inline-block whitespace-nowrap px-2.5 py-0.5 bg-emerald-600 text-white font-bold rounded-full shadow-2xs text-[11px]">
+                            Tối đa {q.remaining_quota} HV
                           </span>
                         ) : (
-                          <span className="inline-block whitespace-nowrap px-2.5 py-1 bg-red-100 text-red-900 font-bold rounded-full">
+                          <span className="inline-block whitespace-nowrap px-2.5 py-0.5 bg-red-100 text-red-900 font-bold rounded-full text-[11px]">
                             Không thể lên (0 HV)
                           </span>
                         )}
+                        <div className="text-[11px] font-semibold text-slate-500 mt-1">
+                          Đã lên 6T: <strong className="text-slate-800">{q.used_quota}/{q.max_quota} HV</strong>
+                        </div>
                       </td>
-                      <td className="py-2.5 px-3 text-slate-700 max-w-md">{q.status_message}</td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-slate-700 leading-relaxed min-w-[200px] max-w-[300px] align-middle">
+                        {q.status_message}
+                      </td>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap align-middle">
                         {q.can_enroll_on_reference_date ? (
                           <button
                             type="button"
                             onClick={() => handleQuickPickTeacherAndVehicle(t, t.vehicle?.id)}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 ${
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap ${
                               isSelected
-                                ? 'bg-blue-700 text-white'
+                                ? 'bg-blue-700 text-white shadow-sm'
                                 : 'bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-400'
                             }`}
                           >
-                            <Check className="w-3.5 h-3.5" />
-                            {isSelected ? 'Đang chọn' : 'Chọn lên khóa'}
+                            <Check className="w-3.5 h-3.5 shrink-0" />
+                            <span>{isSelected ? 'Đang chọn' : 'Chọn lên'}</span>
                           </button>
                         ) : (
                           <span className="text-red-600 font-semibold text-[11px]">
@@ -1228,10 +1237,10 @@ export default function CourseAllocationTab({
 
       {/* Khu vực 3: Danh sách các bản ghi đã lên khóa của Khóa đang chọn */}
       {activeCourse && (
-        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-5 overflow-hidden">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
             <div>
-              <h3 className="text-base font-bold text-slate-900">
+              <h3 className="text-sm sm:text-base font-bold text-slate-900">
                 Danh Sách Đã Lên Khóa Trong {activeCourse.course_name}{' '}
                 {detectedCourseClass ? `[Hạng ${detectedCourseClass}]` : ''} ({formatDateVN(activeCourse.opening_date)})
               </h3>
@@ -1259,87 +1268,139 @@ export default function CourseAllocationTab({
               Chưa có giáo viên nào đăng ký học viên trong ngày khai giảng này.
             </p>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto rounded-lg border border-slate-200">
               <table className="w-full text-xs text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
-                    <th className="py-2.5 px-3">Nhóm Lên Khóa</th>
-                    <th className="py-2.5 px-3">Giáo Viên Đứng Tên</th>
-                    <th className="py-2.5 px-3">Biển Số Xe & Hạng</th>
-                    <th className="py-2.5 px-3">Số Học Viên Lên</th>
-                    <th className="py-2.5 px-3">Ngày Bế Giảng</th>
-                    <th className="py-2.5 px-3">Mượn GV / Xe Liên Nhóm</th>
-                    <th className="py-2.5 px-3">Ngày Mở Khóa Tiếp (+3 Tuần)</th>
-                    <th className="py-2.5 px-3">Ngày Quay Đầu (+6 Tuần)</th>
-                    <th className="py-2.5 px-3">Cảnh Báo HKD</th>
-                    <th className="py-2.5 px-3 text-right">Xóa</th>
+                    <th className="py-2.5 px-2.5">Nhóm Lên Khóa &amp; GV</th>
+                    <th className="py-2.5 px-2.5 whitespace-nowrap">Biển Số &amp; Hạng</th>
+                    <th className="py-2.5 px-2.5 whitespace-nowrap">Số HV</th>
+                    <th className="py-2.5 px-2.5">Mượn GV / Xe</th>
+                    <th className="py-2.5 px-2.5 whitespace-nowrap">Mở Khóa (+3T)</th>
+                    <th className="py-2.5 px-2.5 whitespace-nowrap">Quay Đầu (+6T)</th>
+                    <th className="py-2.5 px-2.5 whitespace-nowrap">HKD</th>
+                    <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Xóa</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {activeCourse.allocations.map((a) => (
-                    <tr key={a.id}>
-                      <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap">{a.group_name}</td>
-                      <td className="py-2.5 px-3 font-bold text-blue-950 whitespace-nowrap">{a.teacher_name}</td>
-                      <td className="py-2.5 px-3 font-bold whitespace-nowrap">
-                        <span className="inline-block whitespace-nowrap px-2.5 py-0.5 bg-amber-300 rounded border border-slate-700">
-                          {a.license_plate} ({a.vehicle_class})
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 font-bold text-blue-800 whitespace-nowrap">{a.student_count} HV</td>
-                      <td className="py-2.5 px-3 font-semibold text-purple-800 whitespace-nowrap">
-                        {a.closing_date ? formatDateVN(a.closing_date) : '-'}
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        {a.is_borrowed || a.borrow_note ? (
-                          <span className="inline-block whitespace-nowrap px-2.5 py-0.5 bg-indigo-100 text-indigo-900 border border-indigo-300 rounded-full font-bold">
-                            {a.borrow_note || 'Mượn liên nhóm'}
+                  {activeCourse.allocations.map((a) => {
+                    const borrowParts = a.borrow_note
+                      ? String(a.borrow_note)
+                          .split(' • ')
+                          .map((s) => s.trim())
+                          .filter(Boolean)
+                      : [];
+                    const isFullOnDate =
+                      Number(a.combined_used_on_date ?? a.student_count) >= (a.max_quota || 5);
+                    const hasCustomClosing =
+                      a.closing_date &&
+                      activeCourse.closing_date &&
+                      a.closing_date !== activeCourse.closing_date;
+
+                    return (
+                      <tr key={a.id} className={a.is_borrowed ? 'bg-indigo-50/40' : 'hover:bg-slate-50'}>
+                        <td className="py-2.5 px-2.5 max-w-[230px] align-middle">
+                          <div className="font-bold text-slate-900 leading-snug break-words">
+                            {a.group_name}
+                          </div>
+                          <div className="text-[11px] font-semibold text-blue-900 mt-0.5">
+                            GV: {a.teacher_name}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2.5 font-bold whitespace-nowrap align-middle">
+                          <span className="inline-block whitespace-nowrap px-2 py-0.5 bg-amber-300 rounded border border-slate-700 text-[11px]">
+                            {a.license_plate} ({a.vehicle_class})
                           </span>
-                        ) : (
-                          <span className="text-slate-500">Cùng nhóm</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        {a.student_count < 5 ? (
-                          <span className="font-semibold text-blue-800">
-                            {formatDateVN(a.next_eligible_date)} (Lên tiếp {5 - a.student_count} HV)
-                          </span>
-                        ) : (
-                          <span className="text-slate-400 italic">Đã đủ 5 HV (Chờ 6 tuần)</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 font-bold text-emerald-800 whitespace-nowrap">
-                        {formatDateVN(a.turnaround_date)}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        {a.had_business_household_warning ? (
-                          <span className="px-2 py-0.5 bg-amber-100 text-amber-900 rounded font-semibold">
-                            Có cảnh báo chưa HKD
-                          </span>
-                        ) : (
-                          <span className="text-emerald-700 font-medium">Đầy đủ HKD</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-right">
-                        <button
-                          onClick={() => handleDeleteAllocation(a.id)}
-                          className="p-1 text-red-600 hover:bg-red-50 rounded"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className="py-2.5 px-2.5 font-bold text-blue-800 whitespace-nowrap align-middle">
+                          <div>{a.student_count} HV</div>
+                          {Number(a.combined_used_on_date || a.student_count) > Number(a.student_count) && (
+                            <div className="text-[10px] font-semibold text-indigo-700">
+                              Ghép: {a.combined_used_on_date}/{a.max_quota || 5} HV
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2.5 max-w-[220px] align-middle">
+                          {a.is_borrowed || borrowParts.length > 0 ? (
+                            <div className="flex flex-col gap-1">
+                              {(borrowParts.length > 0 ? borrowParts : ['Mượn liên nhóm']).map((part, idx) => (
+                                <span
+                                  key={idx}
+                                  className="inline-block px-2 py-0.5 bg-indigo-100 text-indigo-900 border border-indigo-200 rounded font-semibold text-[11px] leading-snug break-words"
+                                >
+                                  {part}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded font-semibold text-[11px]">
+                              Cùng nhóm
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2.5 whitespace-nowrap align-middle">
+                          {!isFullOnDate ? (
+                            <div>
+                              <div className="font-bold text-blue-800">
+                                {formatDateVN(a.next_eligible_date)}
+                              </div>
+                              <div className="text-[10px] font-semibold text-blue-600">
+                                Lên tiếp {a.remaining_on_date ?? (a.max_quota || 5) - a.student_count} HV
+                              </div>
+                            </div>
+                          ) : (
+                            <div>
+                              <div className="text-slate-600 font-semibold text-[11px]">
+                                Đã đủ {a.max_quota || 5} HV
+                              </div>
+                              <div className="text-[10px] text-slate-400 italic">
+                                Quay đầu 6 tuần
+                              </div>
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2.5 whitespace-nowrap align-middle">
+                          <div className="font-bold text-emerald-800">
+                            {formatDateVN(a.turnaround_date)}
+                          </div>
+                          {hasCustomClosing && (
+                            <div className="text-[10px] font-semibold text-purple-700">
+                              BG: {formatDateVN(a.closing_date)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2.5 whitespace-nowrap align-middle">
+                          {a.had_business_household_warning ? (
+                            <span className="px-2 py-0.5 bg-amber-100 text-amber-900 rounded font-semibold text-[11px]">
+                              Chưa HKD
+                            </span>
+                          ) : (
+                            <span className="text-emerald-700 font-semibold text-[11px]">Đủ HKD</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right align-middle">
+                          <button
+                            onClick={() => handleDeleteAllocation(a.id)}
+                            className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                            title="Xóa bản ghi"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
                 <tfoot>
                   <tr className="bg-slate-100 border-t-2 border-slate-300 text-slate-900 font-bold">
-                    <td colSpan={3} className="py-3 px-3 text-right uppercase text-xs tracking-wider">
-                      TỔNG CỘNG HỌC VIÊN CỦA KHÓA {activeCourse.course_name}:
+                    <td colSpan={2} className="py-2.5 px-2.5 text-right uppercase text-[11px] tracking-wider">
+                      TỔNG CỘNG KHÓA {activeCourse.course_name}:
                     </td>
-                    <td className="py-3 px-3 text-blue-900 font-black text-sm whitespace-nowrap">
+                    <td className="py-2.5 px-2.5 text-blue-900 font-black text-sm whitespace-nowrap">
                       {activeCourse.total_students || 0} HV
                     </td>
-                    <td colSpan={6} className="py-3 px-3 text-slate-600 font-semibold text-xs">
-                      (Đã lên cho {activeCourse.allocations?.length || 0} lượt xe & giáo viên)
+                    <td colSpan={5} className="py-2.5 px-2.5 text-slate-600 font-semibold text-xs">
+                      (Đã lên cho {activeCourse.allocations?.length || 0} lượt xe &amp; giáo viên)
                     </td>
                   </tr>
                 </tfoot>
