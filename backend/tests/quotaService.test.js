@@ -338,4 +338,48 @@ test('Ngoại lệ (hạn chế): Lên 8 HV trên 1 xe sẽ quay đầu sau 11 t
   assert.equal(at11Weeks.remaining_quota, 5);
 });
 
+test('Xe Hạng C: định mức chuẩn tối đa 8 HV và chỉ cần khóa trước bế giảng là lên khóa mới được ngay (không cần chờ 6 tuần)', () => {
+  const teacherC = {
+    id: 20,
+    full_name: 'Trần Văn C',
+    group_name: 'Nhóm C',
+    vehicle_class: 'C',
+    max_quota: 5,
+    has_business_household: 1,
+    group_has_business_household: 1,
+  };
+
+  // 1) Sẵn sàng lên tối đa 8 HV (không bị cảnh báo 11 tuần)
+  const req8 = validateAllocationRequest({
+    teacher: teacherC,
+    allocations: [],
+    courseOpeningDate: '2026-10-01',
+    courseClosingDate: '2026-10-25',
+    requestedStudents: 8,
+  });
+  assert.equal(req8.valid, true);
+  assert.equal(req8.is_extended_11w, false);
+  assert.equal(req8.turnaround_date, '2026-10-25');
+
+  const allocC = [
+    {
+      course_id: 30,
+      opening_date: '2026-10-01',
+      closing_date: '2026-10-25',
+      student_count: 8,
+      turnaround_date: '2026-10-25',
+    },
+  ];
+
+  // 2) Trong khi khóa chưa bế giảng (20/10/2026 <= 25/10/2026) -> bị khóa
+  const duringCourse = calculateTeacherQuotaStatus(teacherC, allocC, '2026-10-20');
+  assert.equal(duringCourse.can_enroll_on_reference_date, false);
+  assert.equal(duringCourse.status_code, 'FULL_WAIT_CLOSING');
+
+  // 3) Ngay sau ngày bế giảng (26/10/2026, mới 25 ngày < 6 tuần!) -> ĐƯỢC LÊN KHÓA MỚI ĐỦ 8 HV NGAY!
+  const afterClosing = calculateTeacherQuotaStatus(teacherC, allocC, '2026-10-26');
+  assert.equal(afterClosing.can_enroll_on_reference_date, true);
+  assert.equal(afterClosing.remaining_quota, 8);
+});
+
 

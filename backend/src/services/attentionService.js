@@ -1,7 +1,17 @@
 function evaluateGroupAttentionStatus(group, allCourses, groupAllocations) {
-  const sortedCourses = [...(allCourses || [])].sort((a, b) =>
-    a.opening_date.localeCompare(b.opening_date)
-  );
+  // Gom các khóa theo NGÀY KHAI GIẢNG (opening_date) — không tính tách riêng từng hạng B1/B2/C1 cùng ngày.
+  // Nếu nhóm tham gia bất kỳ khóa nào trong ngày khai giảng đó thì ngày đó được tính là ĐÃ THAM GIA.
+  const coursesByDateMap = new Map();
+  for (const c of allCourses || []) {
+    if (!c.opening_date) continue;
+    const dateKey = String(c.opening_date).slice(0, 10);
+    if (!coursesByDateMap.has(dateKey)) {
+      coursesByDateMap.set(dateKey, []);
+    }
+    coursesByDateMap.get(dateKey).push(c);
+  }
+
+  const sortedDates = Array.from(coursesByDateMap.keys()).sort((a, b) => a.localeCompare(b));
 
   const participatedCourseIds = new Set(
     (groupAllocations || [])
@@ -13,17 +23,20 @@ function evaluateGroupAttentionStatus(group, allCourses, groupAllocations) {
   const missedCourses = [];
   let lastParticipatedDate = null;
 
-  for (const course of sortedCourses) {
-    if (participatedCourseIds.has(Number(course.id))) {
+  for (const openDate of sortedDates) {
+    const coursesOnDate = coursesByDateMap.get(openDate) || [];
+    const participatedOnDate = coursesOnDate.some((c) => participatedCourseIds.has(Number(c.id)));
+
+    if (participatedOnDate) {
       consecutiveMissed = 0;
       missedCourses.length = 0;
-      lastParticipatedDate = course.opening_date;
+      lastParticipatedDate = openDate;
     } else {
       consecutiveMissed += 1;
       missedCourses.push({
-        course_id: course.id,
-        course_name: course.course_name,
-        opening_date: course.opening_date,
+        course_id: coursesOnDate[0]?.id || openDate,
+        course_name: coursesOnDate.map((c) => c.course_name).join(', '),
+        opening_date: openDate,
       });
     }
   }

@@ -99,15 +99,16 @@ export default function AttentionBanner({ attentionReport, compact = false, onOp
                   <div className="flex flex-wrap gap-1.5">
                     {g.missed_courses.slice(-5).reverse().map((mc) => (
                       <span
-                        key={mc.course_id}
-                        className="px-2 py-0.5 bg-red-100 text-red-900 rounded text-xs font-medium"
+                        key={mc.opening_date}
+                        className="px-2 py-0.5 bg-red-100 text-red-900 rounded text-xs font-bold"
+                        title={mc.course_name}
                       >
-                        {mc.course_name} ({formatDateVN(mc.opening_date)})
+                        Ngày {formatDateVN(mc.opening_date)}
                       </span>
                     ))}
                     {g.missed_courses.length > 5 && (
                       <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded text-xs font-semibold">
-                        +{g.missed_courses.length - 5} khóa trước đó
+                        +{g.missed_courses.length - 5} ngày trước đó
                       </span>
                     )}
                   </div>

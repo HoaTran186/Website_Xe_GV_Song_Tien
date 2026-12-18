@@ -861,9 +861,12 @@ export default function CourseAllocationTab({
                     onChange={(e) => setStudentCount(Math.min(8, Math.max(1, Number(e.target.value))))}
                     className="w-16 sm:w-20 px-2 sm:px-3 py-2 border border-slate-300 rounded-lg text-base font-black text-center text-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-500 shrink-0"
                   />
-                  {/* Nút bấm nhanh 1, 2, 3, 4, 5 cực tiện lợi */}
-                  <div className="flex gap-1 flex-1">
-                    {[1, 2, 3, 4, 5].map((num) => (
+                  {/* Nút bấm nhanh (Hạng C: 1..8 HV; Hạng khác: 1..5 HV chuẩn) */}
+                  <div className="flex gap-1 flex-1 flex-wrap">
+                    {(normalizeVehicleClass(currentVehicle?.vehicle_class) === 'C' || detectedCourseClass === 'C'
+                      ? [1, 2, 3, 4, 5, 6, 7, 8]
+                      : [1, 2, 3, 4, 5]
+                    ).map((num) => (
                       <button
                         type="button"
                         key={num}
@@ -879,7 +882,9 @@ export default function CourseAllocationTab({
                     ))}
                   </div>
                 </div>
-                {Number(studentCount) > 5 && (
+                {Number(studentCount) > 5 &&
+                  normalizeVehicleClass(currentVehicle?.vehicle_class) !== 'C' &&
+                  detectedCourseClass !== 'C' && (
                   <p className="mt-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1">
                     ⚠️ Hạn chế lên {studentCount} HV (&gt; 5 HV chuẩn): Xe &amp; GV sẽ bị khóa quay đầu sau <strong>11 tuần (77 ngày)</strong> thay vì 6 tuần!
                   </p>

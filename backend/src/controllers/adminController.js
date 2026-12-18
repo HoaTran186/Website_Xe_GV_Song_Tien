@@ -1,6 +1,6 @@
 const { getDb, normalizePlate } = require('../db/database');
 const { runSeed } = require('../db/seed');
-const { addDays, formatDateVN } = require('../services/quotaService');
+const { addDays, formatDateVN, normalizeVehicleClass } = require('../services/quotaService');
 const { normalizeTrainingCenter, validateCenterCapacity } = require('../services/capacityService');
 const { renumberCourses, renumberTableIds } = require('../services/idSequenceService');
 
@@ -822,10 +822,13 @@ function importByTable(req, res) {
           );
 
         // 5.1. Kiểm tra tổng số HV của Giáo viên và của Xe trong cùng khóa/ngày:
-        // - Chuẩn: <= 5 HV (quay đầu 6 tuần = 42 ngày)
-        // - Ngoại lệ (hạn chế): tổng trong cùng khóa/ngày từ 6..8 HV (kể cả 1 dòng 8 HV hoặc chia 2 nhóm 4+4=8 HV) -> quay đầu 11 tuần (77 ngày)
+        // - Hạng C: định mức chuẩn 8 HV, quay đầu ngay sau ngày bế giảng khóa (không cần 6 tuần / 11 tuần)
+        // - Hạng B1/B2/C1: chuẩn <= 5 HV (quay đầu 6 tuần = 42 ngày); ngoại lệ 6..8 HV (quay đầu 11 tuần = 77 ngày)
         // - Bỏ qua giới hạn cho bản ghi tạm "Thuê GV TT / Thuê Xe TT"
-        const maxQuota = Number(chosenVehicle.max_quota) || 5;
+        const isClassC = normalizeVehicleClass(chosenVehicle.vehicle_class) === 'C';
+        const maxQuota = isClassC
+          ? Math.max(Number(chosenVehicle.max_quota) || 8, 8)
+          : Number(chosenVehicle.max_quota) || 5;
         const EXTENDED_MAX_QUOTA = 8;
         const excludeId = existingAlloc ? Number(existingAlloc.id) : null;
         let combinedTeacherTotal = studentCount;
@@ -878,10 +881,13 @@ function importByTable(req, res) {
         }
 
         const isExtended11W =
+          !isClassC &&
           !isPendingTeacher &&
           !isPendingVehicle &&
           Math.max(combinedTeacherTotal, combinedVehicleTotal) > maxQuota;
-        const turnaroundDays = isExtended11W ? 77 : 42;
+        const computedTurnaroundDate = isClassC
+          ? effectiveClosing || addDays(course.opening_date, 42)
+          : addDays(course.opening_date, isExtended11W ? 77 : 42);
         if (isExtended11W) extended11WCount += 1;
 
         // 5.2. Kiểm tra định mức lưu lượng 1.000 (TT Chính) / 250 (TT Thuê)
@@ -911,7 +917,7 @@ function importByTable(req, res) {
             finalAllocatingGroupId,
             studentCount,
             effectiveClosing,
-            addDays(course.opening_date, turnaroundDays),
+            computedTurnaroundDate,
             hasHKDWarning,
             isBorrowed,
             borrowNote,
@@ -934,7 +940,7 @@ function importByTable(req, res) {
             studentCount,
             effectiveClosing,
             addDays(course.opening_date, 21),
-            addDays(course.opening_date, turnaroundDays),
+            computedTurnaroundDate,
             hasHKDWarning,
             isBorrowed,
             borrowNote,

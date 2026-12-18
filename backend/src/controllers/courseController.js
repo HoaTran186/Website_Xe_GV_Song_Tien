@@ -321,10 +321,14 @@ function createAllocation(req, res) {
 
     const allocatingGroupName = allocatingGroup ? allocatingGroup.name : teacher.group_name;
 
-    // 1. Kiểm tra định mức 5 HV / chờ 3 tuần / quay đầu 6 tuần của GIÁO VIÊN
+    // 1. Kiểm tra định mức & chu kỳ của GIÁO VIÊN (Hạng C: 8 HV, quay đầu sau ngày bế giảng)
+    const finalClosingDatePreview = closing_date
+      ? toISODate(closing_date)
+      : course.closing_date || '';
     const teacherAllocations = db
       .prepare(
-        `SELECT ca.*, oc.course_name, oc.opening_date
+        `SELECT ca.*, oc.course_name, oc.opening_date,
+                COALESCE(NULLIF(ca.closing_date, ''), oc.closing_date, '') AS closing_date
          FROM course_allocations ca
          JOIN opening_courses oc ON oc.id = ca.course_id
          WHERE ca.teacher_id = ?
@@ -335,6 +339,7 @@ function createAllocation(req, res) {
     const teacherValidation = validateAllocationRequest({
       teacher: {
         ...teacher,
+        vehicle_class: chosenVehicle.vehicle_class,
         max_quota: chosenVehicle.max_quota || 5,
         group_name: allocatingGroupName,
         group_has_business_household: allocatingGroup
@@ -343,6 +348,7 @@ function createAllocation(req, res) {
       },
       allocations: teacherAllocations,
       courseOpeningDate: course.opening_date,
+      courseClosingDate: finalClosingDatePreview,
       requestedStudents: Number(student_count),
     });
 
@@ -353,11 +359,11 @@ function createAllocation(req, res) {
       });
     }
 
-    // 2. LUÔN kiểm tra định mức 5 HV / chờ 3 tuần / quay đầu 6 tuần của XE đó
-    // (kể cả xe chính chủ hay xe mượn, đảm bảo nếu xe đã lên khóa chưa đủ 6 tuần thì không thể lên khóa!)
+    // 2. LUÔN kiểm tra định mức & chu kỳ của XE đó (Hạng C: 8 HV, quay đầu sau ngày bế giảng)
     const vehicleAllocations = db
       .prepare(
-        `SELECT ca.*, oc.course_name, oc.opening_date
+        `SELECT ca.*, oc.course_name, oc.opening_date,
+                COALESCE(NULLIF(ca.closing_date, ''), oc.closing_date, '') AS closing_date
          FROM course_allocations ca
          JOIN opening_courses oc ON oc.id = ca.course_id
          WHERE ca.vehicle_id = ?
@@ -368,6 +374,7 @@ function createAllocation(req, res) {
     const vehicleValidation = validateAllocationRequest({
       teacher: {
         full_name: `Xe ${chosenVehicle.license_plate}`,
+        vehicle_class: chosenVehicle.vehicle_class,
         group_name: chosenVehicle.vehicle_group_name || allocatingGroupName,
         max_quota: chosenVehicle.max_quota || 5,
         has_business_household: 1,
@@ -375,6 +382,7 @@ function createAllocation(req, res) {
       },
       allocations: vehicleAllocations,
       courseOpeningDate: course.opening_date,
+      courseClosingDate: finalClosingDatePreview,
       requestedStudents: Number(student_count),
     });
 
@@ -386,9 +394,6 @@ function createAllocation(req, res) {
     }
 
     // 2.5. Kiểm tra CHẶN CỨNG lưu lượng đào tạo theo Thông tư (Tách riêng TT Chính: 1.000 HV | TT Thuê: 250 HV)
-    const finalClosingDatePreview = closing_date
-      ? toISODate(closing_date)
-      : course.closing_date || '';
     const capacityCheck = validateCenterCapacity({
       db,
       trainingCenter: course.training_center || 'MAIN',

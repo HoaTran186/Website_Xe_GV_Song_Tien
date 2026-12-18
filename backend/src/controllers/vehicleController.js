@@ -23,7 +23,8 @@ function listAllVehicles(req, res) {
 
     const allocations = db
       .prepare(
-        `SELECT ca.*, oc.course_name, oc.opening_date
+        `SELECT ca.*, oc.course_name, oc.opening_date,
+                COALESCE(NULLIF(ca.closing_date, ''), oc.closing_date, '') AS closing_date
          FROM course_allocations ca
          JOIN opening_courses oc ON oc.id = ca.course_id
          ORDER BY oc.opening_date DESC`
@@ -34,6 +35,7 @@ function listAllVehicles(req, res) {
       const vAllocs = allocations.filter((a) => Number(a.vehicle_id) === Number(v.id));
       const pseudoEntity = {
         full_name: v.full_name || `Xe ${v.license_plate}`,
+        vehicle_class: v.vehicle_class,
         group_name: v.group_name || 'Chưa gán nhóm',
         max_quota: v.max_quota || 5,
         has_business_household: v.teacher_id ? v.has_business_household : v.group_has_business_household,

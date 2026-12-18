@@ -36,6 +36,7 @@ function listGroups(req, res) {
     const allocations = db
       .prepare(
         `SELECT ca.*, oc.course_name, oc.opening_date,
+                COALESCE(NULLIF(ca.closing_date, ''), oc.closing_date, '') AS closing_date,
                 COALESCE(ca.allocating_group_id, t.group_id) AS effective_group_id,
                 t.group_id AS teacher_group_id
          FROM course_allocations ca
