@@ -3,7 +3,7 @@ const path = require('node:path');
 const express = require('express');
 const cors = require('cors');
 const apiRoutes = require('./routes/api');
-const { getDb } = require('./db/database');
+const { initDb } = require('./db/database');
 
 const app = express();
 
@@ -53,8 +53,15 @@ app.use(
 
 app.use(express.json({ limit: '10mb' }));
 
-// Đảm bảo CSDL được khởi tạo
-getDb();
+// Đảm bảo CSDL được khởi tạo trước khi xử lý API
+app.use('/api', async (req, res, next) => {
+  try {
+    await initDb();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 // Chặn toàn bộ bot tìm kiếm thu thập dữ liệu trang nội bộ
 app.get('/robots.txt', (req, res) => {

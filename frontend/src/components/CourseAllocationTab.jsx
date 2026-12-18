@@ -50,9 +50,10 @@ export default function CourseAllocationTab({
   const [newTrainingCenter, setNewTrainingCenter] = useState('MAIN');
   const [newCourseNotes, setNewCourseNotes] = useState('');
 
-  // Form lên khóa (hỗ trợ mượn Giáo viên hoặc mượn Xe từ nhóm khác)
+  // Form lên khóa (hỗ trợ tích chọn riêng Mượn Giáo viên hoặc Mượn Xe ngoài nhóm đủ điều kiện)
   const [allocatingGroupId, setAllocatingGroupId] = useState('');
-  const [allowBorrowCrossGroup, setAllowBorrowCrossGroup] = useState(true);
+  const [allowBorrowTeacher, setAllowBorrowTeacher] = useState(false);
+  const [allowBorrowVehicle, setAllowBorrowVehicle] = useState(false);
   const [selectedTeacherId, setSelectedTeacherId] = useState('');
   const [selectedVehicleId, setSelectedVehicleId] = useState('');
   const [studentCount, setStudentCount] = useState(5);
@@ -117,15 +118,22 @@ export default function CourseAllocationTab({
     return norm === effectiveClassFilter;
   };
 
-  // Lọc các Giáo viên và Xe theo: (1) Đúng Hạng Khóa (B1/B2/C1) và (2) Đủ điều kiện lên ngày đang chọn
-  const baseTeachers = teachersWithQuota.filter((t) => {
-    const classOk = matchesClassFilter(t.vehicle?.vehicle_class);
-    const dateOk = onlyShowEligibleOnDate
-      ? Boolean(t.quota_status?.can_enroll_on_reference_date)
-      : true;
-    return classOk && dateOk;
-  });
+  // Lọc Giáo viên theo điều kiện ngày (GV hạng khác vẫn có thể lên khóa B1 tự động hoặc ghép/thuê xe nhóm khác đúng hạng)
+  // Ưu tiên xếp GV có xe đúng hạng lên đầu danh sách
+  const sortTeachersByClassMatch = (list) =>
+    [...list].sort((a, b) => {
+      const aMatch = a.vehicle?.vehicle_class && matchesClassFilter(a.vehicle.vehicle_class) ? 0 : 1;
+      const bMatch = b.vehicle?.vehicle_class && matchesClassFilter(b.vehicle.vehicle_class) ? 0 : 1;
+      return aMatch - bMatch;
+    });
 
+  const baseTeachers = sortTeachersByClassMatch(
+    teachersWithQuota.filter((t) =>
+      onlyShowEligibleOnDate ? Boolean(t.quota_status?.can_enroll_on_reference_date) : true
+    )
+  );
+
+  // Lọc Xe theo: (1) Đúng Hạng Khóa (B1/B2/C1/C) và (2) Đủ điều kiện lên ngày đang chọn
   const baseVehicles = vehiclesWithQuota.filter((v) => {
     const classOk = matchesClassFilter(v.vehicle_class);
     const dateOk = onlyShowEligibleOnDate
@@ -137,21 +145,32 @@ export default function CourseAllocationTab({
   const sameGroupTeachers = baseTeachers.filter(
     (t) => !allocatingGroupId || Number(t.group_id) === Number(allocatingGroupId)
   );
-  const otherGroupTeachers = baseTeachers.filter(
-    (t) => allocatingGroupId && Number(t.group_id) !== Number(allocatingGroupId)
+  // Khi tích "Mượn GV", hiện các giáo viên ngoài nhóm ĐỦ ĐIỀU KIỆN lên khóa (có thể ghép xe tự động hoặc xe mượn đúng hạng)
+  const otherGroupTeachers = sortTeachersByClassMatch(
+    teachersWithQuota.filter(
+      (t) =>
+        allocatingGroupId &&
+        Number(t.group_id) !== Number(allocatingGroupId) &&
+        Boolean(t.quota_status?.can_enroll_on_reference_date)
+    )
   );
 
-  const selectableTeachers = allowBorrowCrossGroup
+  const selectableTeachers = allowBorrowTeacher
     ? [...sameGroupTeachers, ...otherGroupTeachers]
     : sameGroupTeachers;
 
   const sameGroupVehicles = baseVehicles.filter(
     (v) => !allocatingGroupId || Number(v.group_id) === Number(allocatingGroupId)
   );
-  const otherGroupVehicles = baseVehicles.filter(
-    (v) => allocatingGroupId && Number(v.group_id) !== Number(allocatingGroupId)
+  // Khi tích "Mượn Xe", chỉ hiện các xe ngoài nhóm ĐỦ ĐIỀU KIỆN lên khóa & đúng hạng
+  const otherGroupVehicles = vehiclesWithQuota.filter(
+    (v) =>
+      allocatingGroupId &&
+      Number(v.group_id) !== Number(allocatingGroupId) &&
+      matchesClassFilter(v.vehicle_class) &&
+      Boolean(v.quota_status?.can_enroll_on_reference_date)
   );
-  const selectableVehicles = allowBorrowCrossGroup
+  const selectableVehicles = allowBorrowVehicle
     ? [...sameGroupVehicles, ...otherGroupVehicles]
     : sameGroupVehicles;
 
@@ -192,7 +211,8 @@ export default function CourseAllocationTab({
     }
   }, [
     allocatingGroupId,
-    allowBorrowCrossGroup,
+    allowBorrowTeacher,
+    allowBorrowVehicle,
     onlyShowEligibleOnDate,
     effectiveClassFilter,
     teachersWithQuota,
@@ -668,7 +688,7 @@ export default function CourseAllocationTab({
               )}
             </div>
 
-            <div className="flex items-center gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 text-xs">
               <label className="flex items-center gap-1.5 text-slate-600 font-medium cursor-pointer hover:text-slate-900 select-none">
                 <input
                   type="checkbox"
@@ -681,15 +701,36 @@ export default function CourseAllocationTab({
 
               <span className="text-slate-300">|</span>
 
-              <label className="flex items-center gap-1.5 text-slate-600 font-medium cursor-pointer hover:text-indigo-900 select-none">
+              <label className="flex items-center gap-1.5 text-slate-700 font-semibold cursor-pointer hover:text-indigo-900 select-none">
                 <input
                   type="checkbox"
-                  checked={allowBorrowCrossGroup}
-                  onChange={(e) => setAllowBorrowCrossGroup(e.target.checked)}
+                  checked={allowBorrowTeacher}
+                  onChange={(e) => setAllowBorrowTeacher(e.target.checked)}
                   className="w-3.5 h-3.5 text-indigo-600 rounded"
                 />
                 <ArrowLeftRight className="w-3.5 h-3.5 text-indigo-600" />
-                Cho phép mượn ngoài nhóm
+                Mượn GV
+                {otherGroupTeachers.length > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-bold bg-indigo-50 text-indigo-700 rounded-full border border-indigo-200">
+                    {otherGroupTeachers.length}
+                  </span>
+                )}
+              </label>
+
+              <label className="flex items-center gap-1.5 text-slate-700 font-semibold cursor-pointer hover:text-indigo-900 select-none">
+                <input
+                  type="checkbox"
+                  checked={allowBorrowVehicle}
+                  onChange={(e) => setAllowBorrowVehicle(e.target.checked)}
+                  className="w-3.5 h-3.5 text-indigo-600 rounded"
+                />
+                <ArrowLeftRight className="w-3.5 h-3.5 text-indigo-600" />
+                Mượn Xe
+                {otherGroupVehicles.length > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-bold bg-indigo-50 text-indigo-700 rounded-full border border-indigo-200">
+                    {otherGroupVehicles.length}
+                  </span>
+                )}
               </label>
             </div>
           </div>
@@ -772,12 +813,24 @@ export default function CourseAllocationTab({
                     const found = teachersWithQuota.find((x) => Number(x.id) === Number(tId));
                     if (found) {
                       setStudentCount(Math.max(1, found.quota_status.remaining_quota || 1));
-                      const groupSpareCar = sameGroupVehicles.find((v) => !v.teacher_id);
+                      const ownCarMatchesCourse =
+                        found.vehicle?.id && matchesClassFilter(found.vehicle.vehicle_class);
+                      const groupMatchingCar =
+                        sameGroupVehicles.find((v) => !v.teacher_id && v.quota_status?.can_enroll_on_reference_date) ||
+                        sameGroupVehicles.find((v) => v.quota_status?.can_enroll_on_reference_date) ||
+                        sameGroupVehicles[0];
+
                       if (
-                        Number(found.group_id) !== Number(allocatingGroupId) &&
-                        groupSpareCar
+                        Number(found.group_id) === Number(allocatingGroupId) &&
+                        ownCarMatchesCourse
                       ) {
-                        setSelectedVehicleId(String(groupSpareCar.id));
+                        setSelectedVehicleId(String(found.vehicle.id));
+                      } else if (groupMatchingCar) {
+                        setSelectedVehicleId(String(groupMatchingCar.id));
+                      } else if (otherGroupVehicles.length > 0) {
+                        // Nhóm không có xe đúng hạng (VD: lên khóa B1 số tự động) -> tự bật Mượn Xe ngoài nhóm
+                        setAllowBorrowVehicle(true);
+                        setSelectedVehicleId(String(otherGroupVehicles[0].id));
                       } else if (found.vehicle?.id) {
                         setSelectedVehicleId(String(found.vehicle.id));
                       }
@@ -791,11 +844,11 @@ export default function CourseAllocationTab({
                       subLabel: t.vehicle ? `Xe ${t.vehicle.license_plate} • ${t.group_name}` : `Chưa có xe riêng • ${t.group_name}`,
                       searchText: `${t.full_name} ${t.group_name} ${t.vehicle?.license_plate || ''}`,
                     })),
-                    ...(allowBorrowCrossGroup
+                    ...(allowBorrowTeacher
                       ? otherGroupTeachers.map((t) => ({
                           value: String(t.id),
-                          group: 'Mượn giáo viên nhóm khác',
-                          label: `${t.quota_status.can_enroll_on_reference_date ? '✓' : '⛔'} ${t.full_name} — [Còn: ${t.quota_status.remaining_quota} HV]`,
+                          group: `Mượn GV ngoài nhóm đủ điều kiện (${otherGroupTeachers.length})`,
+                          label: `✓ ${t.full_name} — [Còn: ${t.quota_status.remaining_quota} HV]`,
                           subLabel: `Mượn từ ${t.group_name}${t.vehicle ? ` • Xe ${t.vehicle.license_plate}` : ''}`,
                           searchText: `${t.full_name} ${t.group_name} ${t.vehicle?.license_plate || ''}`,
                         }))
@@ -829,11 +882,11 @@ export default function CourseAllocationTab({
                       subLabel: v.group_name,
                       searchText: `${v.license_plate} ${v.vehicle_class} ${v.group_name}`,
                     })),
-                    ...(allowBorrowCrossGroup
+                    ...(allowBorrowVehicle
                       ? otherGroupVehicles.map((v) => ({
                           value: String(v.id),
-                          group: 'Mượn xe nhóm khác',
-                          label: `${v.quota_status.can_enroll_on_reference_date ? '✓' : '⛔'} ${v.license_plate} (Hạng ${v.vehicle_class}) — [Còn: ${v.quota_status.remaining_quota} HV]`,
+                          group: `Mượn Xe ngoài nhóm đủ điều kiện (${otherGroupVehicles.length})`,
+                          label: `✓ ${v.license_plate} (Hạng ${v.vehicle_class}) — [Còn: ${v.quota_status.remaining_quota} HV]`,
                           subLabel: `Mượn từ ${v.group_name}`,
                           searchText: `${v.license_plate} ${v.vehicle_class} ${v.group_name}`,
                         }))

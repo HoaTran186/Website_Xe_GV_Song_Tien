@@ -17,13 +17,13 @@ const {
 } = require('../services/capacityService');
 const { renumberCourses, renumberTableIds } = require('../services/idSequenceService');
 
-function listCourses(req, res) {
+async function listCourses(req, res) {
   try {
     const db = getDb();
-    const courses = db
+    const courses = await db
       .prepare('SELECT * FROM opening_courses ORDER BY opening_date DESC, id ASC')
       .all();
-    const allocations = db
+    const allocations = await db
       .prepare(
         `SELECT ca.*,
                 COALESCE(NULLIF(ca.closing_date, ''), oc.closing_date, '') AS effective_closing_date,
@@ -99,7 +99,7 @@ function listCourses(req, res) {
   }
 }
 
-function createCourse(req, res) {
+async function createCourse(req, res) {
   try {
     const db = getDb();
     const { course_name, opening_date, closing_date, training_center, notes } = req.body;
@@ -121,7 +121,7 @@ function createCourse(req, res) {
       });
     }
 
-    const existing = db
+    const existing = await db
       .prepare(
         `SELECT * FROM opening_courses
          WHERE LOWER(course_name) = LOWER(?) AND opening_date = ? AND COALESCE(training_center, 'MAIN') = ?`
@@ -133,7 +133,7 @@ function createCourse(req, res) {
       });
     }
 
-    const info = db
+    const info = await db
       .prepare(
         `INSERT INTO opening_courses (course_name, opening_date, closing_date, training_center, notes)
          VALUES (?, ?, ?, ?, ?)`
@@ -141,10 +141,10 @@ function createCourse(req, res) {
       .run(trimmedName, trimmedDate, trimmedClosingDate, centerKey, notes || '');
 
     // Đánh lại số thứ tự ID khóa khai giảng liên tục (1..N) theo thứ tự ngày khai giảng
-    const idMap = renumberCourses(db);
+    const idMap = await renumberCourses(db);
     const finalCourseId = idMap.get(Number(info.lastInsertRowid)) || Number(info.lastInsertRowid);
 
-    const created = db
+    const created = await db
       .prepare('SELECT * FROM opening_courses WHERE id = ?')
       .get(finalCourseId);
     res.status(201).json({
@@ -159,7 +159,7 @@ function createCourse(req, res) {
   }
 }
 
-function listAllocations(req, res) {
+async function listAllocations(req, res) {
   try {
     const db = getDb();
     const { courseId, teacherId } = req.query;
@@ -200,9 +200,9 @@ function listAllocations(req, res) {
     }
     query += ' ORDER BY oc.opening_date DESC, ca.id DESC';
 
-    const rows = db.prepare(query).all(...params);
+    const rows = await db.prepare(query).all(...params);
     // Tính tổng HV gộp theo (teacher_id, opening_date) và (vehicle_id, opening_date) trên toàn CSDL
-    const allTotalsRows = db
+    const allTotalsRows = await db
       .prepare(
         `SELECT ca.teacher_id, ca.vehicle_id, oc.opening_date, ca.student_count
          FROM course_allocations ca
@@ -239,7 +239,7 @@ function listAllocations(req, res) {
   }
 }
 
-function createAllocation(req, res) {
+async function createAllocation(req, res) {
   try {
     const db = getDb();
     const {
@@ -254,14 +254,14 @@ function createAllocation(req, res) {
       notes,
     } = req.body;
 
-    const course = db
+    const course = await db
       .prepare('SELECT * FROM opening_courses WHERE id = ?')
       .get(Number(course_id));
     if (!course) {
       return res.status(404).json({ error: 'Không tìm thấy khóa khai giảng.' });
     }
 
-    const teacher = db
+    const teacher = await db
       .prepare(
         `SELECT t.*, tg.name AS group_name, tg.has_business_household AS group_has_business_household,
                 v.id AS default_vehicle_id, v.license_plate AS default_license_plate,
@@ -286,7 +286,7 @@ function createAllocation(req, res) {
       });
     }
 
-    const chosenVehicle = db
+    const chosenVehicle = await db
       .prepare(
         `SELECT v.*, COALESCE(v.group_id, t.group_id) AS effective_group_id,
                 tg.name AS vehicle_group_name, t.full_name AS owner_teacher_name
@@ -315,7 +315,7 @@ function createAllocation(req, res) {
       ? Number(allocating_group_id)
       : Number(teacher.group_id);
 
-    const allocatingGroup = db
+    const allocatingGroup = await db
       .prepare('SELECT * FROM teacher_groups WHERE id = ?')
       .get(finalAllocatingGroupId);
 
@@ -325,7 +325,7 @@ function createAllocation(req, res) {
     const finalClosingDatePreview = closing_date
       ? toISODate(closing_date)
       : course.closing_date || '';
-    const teacherAllocations = db
+    const teacherAllocations = await db
       .prepare(
         `SELECT ca.*, oc.course_name, oc.opening_date,
                 COALESCE(NULLIF(ca.closing_date, ''), oc.closing_date, '') AS closing_date
@@ -360,7 +360,7 @@ function createAllocation(req, res) {
     }
 
     // 2. LUÔN kiểm tra định mức & chu kỳ của XE đó (Hạng C: 8 HV, quay đầu sau ngày bế giảng)
-    const vehicleAllocations = db
+    const vehicleAllocations = await db
       .prepare(
         `SELECT ca.*, oc.course_name, oc.opening_date,
                 COALESCE(NULLIF(ca.closing_date, ''), oc.closing_date, '') AS closing_date
@@ -394,7 +394,7 @@ function createAllocation(req, res) {
     }
 
     // 2.5. Kiểm tra CHẶN CỨNG lưu lượng đào tạo theo Thông tư (Tách riêng TT Chính: 1.000 HV | TT Thuê: 250 HV)
-    const capacityCheck = validateCenterCapacity({
+    const capacityCheck = await validateCenterCapacity({
       db,
       trainingCenter: course.training_center || 'MAIN',
       openingDate: course.opening_date,
@@ -464,13 +464,13 @@ function createAllocation(req, res) {
 
     // Nếu người dùng nhập ngày bế giảng lúc lên khóa, cập nhật luôn cho khóa khai giảng nếu khóa chưa có ngày bế giảng
     if (finalClosingDate && !course.closing_date) {
-      db.prepare('UPDATE opening_courses SET closing_date = ? WHERE id = ?').run(
+      await db.prepare('UPDATE opening_courses SET closing_date = ? WHERE id = ?').run(
         finalClosingDate,
         Number(course_id)
       );
     }
 
-    const info = db
+    const info = await db
       .prepare(
         `INSERT INTO course_allocations (
            course_id, allocating_group_id, teacher_id, vehicle_id, student_count,
@@ -494,7 +494,7 @@ function createAllocation(req, res) {
       );
 
     // Tính lại trạng thái định mức mới sau khi vừa lên khóa
-    const updatedAllocations = db
+    const updatedAllocations = await db
       .prepare(
         `SELECT ca.*, oc.course_name, oc.opening_date
          FROM course_allocations ca
@@ -535,12 +535,12 @@ function createAllocation(req, res) {
   }
 }
 
-function updateCourse(req, res) {
+async function updateCourse(req, res) {
   try {
     const db = getDb();
     const { id } = req.params;
     const { course_name, opening_date, closing_date, training_center, notes } = req.body;
-    const existing = db.prepare('SELECT * FROM opening_courses WHERE id = ?').get(Number(id));
+    const existing = await db.prepare('SELECT * FROM opening_courses WHERE id = ?').get(Number(id));
     if (!existing) {
       return res.status(404).json({ error: 'Không tìm thấy khóa khai giảng.' });
     }
@@ -566,7 +566,7 @@ function updateCourse(req, res) {
     }
 
     // Kiểm tra lưu lượng 1.000 / 250 nếu đổi trung tâm hoặc đổi khoảng ngày khóa
-    const capCheck = validateCourseUpdateCapacity({
+    const capCheck = await validateCourseUpdateCapacity({
       db,
       courseId: Number(id),
       nextTrainingCenter: nextCenter,
@@ -577,24 +577,24 @@ function updateCourse(req, res) {
       return res.status(400).json({ error: capCheck.error, code: 'CAPACITY_LIMIT_EXCEEDED' });
     }
 
-    db.prepare(
+    await db.prepare(
       `UPDATE opening_courses
        SET course_name = ?, opening_date = ?, closing_date = ?, training_center = ?, notes = ?
        WHERE id = ?`
     ).run(nextName, nextDate, nextClosingDate, nextCenter, nextNotes, Number(id));
 
     if (nextDate !== existing.opening_date) {
-      db.prepare(
+      await db.prepare(
         `UPDATE course_allocations
          SET next_eligible_date = ?, turnaround_date = ?
          WHERE course_id = ?`
       ).run(addDays(nextDate, 21), addDays(nextDate, 42), Number(id));
     }
 
-    const idMap = renumberCourses(db);
+    const idMap = await renumberCourses(db);
     const finalCourseId = idMap.get(Number(id)) || Number(id);
 
-    const updated = db.prepare('SELECT * FROM opening_courses WHERE id = ?').get(finalCourseId);
+    const updated = await db.prepare('SELECT * FROM opening_courses WHERE id = ?').get(finalCourseId);
     const centerMeta = getCenterMeta(updated.training_center);
     res.json({
       ...updated,
@@ -608,20 +608,20 @@ function updateCourse(req, res) {
   }
 }
 
-function deleteCourse(req, res) {
+async function deleteCourse(req, res) {
   try {
     const db = getDb();
     const { id } = req.params;
-    db.prepare('DELETE FROM opening_courses WHERE id = ?').run(Number(id));
-    renumberCourses(db);
-    renumberTableIds(db, 'course_allocations');
+    await db.prepare('DELETE FROM opening_courses WHERE id = ?').run(Number(id));
+    await renumberCourses(db);
+    await renumberTableIds(db, 'course_allocations');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 }
 
-function updateAllocation(req, res) {
+async function updateAllocation(req, res) {
   try {
     const db = getDb();
     const { id } = req.params;
@@ -635,7 +635,7 @@ function updateAllocation(req, res) {
       notes,
     } = req.body;
 
-    const existing = db.prepare('SELECT * FROM course_allocations WHERE id = ?').get(Number(id));
+    const existing = await db.prepare('SELECT * FROM course_allocations WHERE id = ?').get(Number(id));
     if (!existing) {
       return res.status(404).json({ error: 'Không tìm thấy bản ghi lên khóa.' });
     }
@@ -655,12 +655,12 @@ function updateAllocation(req, res) {
       return res.status(400).json({ error: 'Số lượng học viên phải từ 1 đến 10.' });
     }
 
-    const course = db.prepare('SELECT * FROM opening_courses WHERE id = ?').get(targetCourseId);
+    const course = await db.prepare('SELECT * FROM opening_courses WHERE id = ?').get(targetCourseId);
     if (!course) {
       return res.status(404).json({ error: 'Khóa khai giảng không tồn tại.' });
     }
 
-    const teacher = db
+    const teacher = await db
       .prepare(
         `SELECT t.*, tg.name AS group_name, tg.has_business_household AS group_has_business_household,
                 v.id AS default_vehicle_id
@@ -683,7 +683,7 @@ function updateAllocation(req, res) {
         ? Number(allocating_group_id)
         : existing.allocating_group_id || teacher.group_id;
 
-    const chosenVehicle = db
+    const chosenVehicle = await db
       .prepare(
         `SELECT v.*, COALESCE(v.group_id, t.group_id) AS effective_group_id,
                 tg.name AS vehicle_group_name, t.full_name AS owner_teacher_name
@@ -696,7 +696,7 @@ function updateAllocation(req, res) {
     const vehicleMaxQuota = Number(chosenVehicle?.max_quota) || 5;
 
     // Kiểm tra quy tắc 6 tuần / 3 tuần & mượn ghép cùng khóa (<= 5 HV) khi Admin sửa bản ghi (trừ chính bản ghi đang sửa)
-    const otherTeacherAllocs = db
+    const otherTeacherAllocs = await db
       .prepare(
         `SELECT ca.*, oc.course_name, oc.opening_date
          FROM course_allocations ca
@@ -716,7 +716,7 @@ function updateAllocation(req, res) {
       return res.status(400).json({ error: teacherCheck.error });
     }
 
-    const otherVehicleAllocs = db
+    const otherVehicleAllocs = await db
       .prepare(
         `SELECT ca.*, oc.course_name, oc.opening_date
          FROM course_allocations ca
@@ -743,7 +743,7 @@ function updateAllocation(req, res) {
 
     // Kiểm tra CHẶN CỨNG lưu lượng 1.000 (TT Chính) / 250 (TT Thuê) khi Admin cập nhật bản ghi
     const effectiveClosing = targetClosingDate || course.closing_date || '';
-    const capacityCheck = validateCenterCapacity({
+    const capacityCheck = await validateCenterCapacity({
       db,
       trainingCenter: course.training_center || 'MAIN',
       openingDate: course.opening_date,
@@ -759,7 +759,7 @@ function updateAllocation(req, res) {
       });
     }
 
-    const allocatingGroup = db
+    const allocatingGroup = await db
       .prepare('SELECT * FROM teacher_groups WHERE id = ?')
       .get(targetAllocGroupId);
 
@@ -795,7 +795,7 @@ function updateAllocation(req, res) {
       : Boolean(teacher.group_has_business_household);
     const hasHKDWarning = !teacher.has_business_household || !allocGroupHasHKD ? 1 : 0;
 
-    db.prepare(
+    await db.prepare(
       `UPDATE course_allocations
        SET course_id = ?, allocating_group_id = ?, teacher_id = ?, vehicle_id = ?, student_count = ?,
            closing_date = ?, next_eligible_date = ?, turnaround_date = ?, had_business_household_warning = ?,
@@ -817,30 +817,30 @@ function updateAllocation(req, res) {
       Number(id)
     );
 
-    const updated = db.prepare('SELECT * FROM course_allocations WHERE id = ?').get(Number(id));
+    const updated = await db.prepare('SELECT * FROM course_allocations WHERE id = ?').get(Number(id));
     res.json(updated);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 }
 
-function deleteAllocation(req, res) {
+async function deleteAllocation(req, res) {
   try {
     const db = getDb();
     const { id } = req.params;
-    db.prepare('DELETE FROM course_allocations WHERE id = ?').run(Number(id));
-    renumberTableIds(db, 'course_allocations');
+    await db.prepare('DELETE FROM course_allocations WHERE id = ?').run(Number(id));
+    await renumberTableIds(db, 'course_allocations');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 }
 
-function getTrainingCapacity(req, res) {
+async function getTrainingCapacity(req, res) {
   try {
     const db = getDb();
     const rawDate = req.query.date ? toISODate(req.query.date) : null;
-    const report = buildTrainingCapacityReport(db, rawDate);
+    const report = await buildTrainingCapacityReport(db, rawDate);
     res.json(report);
   } catch (err) {
     res.status(500).json({ error: err.message });

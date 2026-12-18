@@ -7,12 +7,16 @@ process.env.NODE_ENV = 'test';
 process.env.INITIAL_ADMIN_USERNAME = 'boss_st';
 process.env.INITIAL_ADMIN_PASSWORD = 'BossStrong2026!';
 
-const { getDb, resetDbForTesting } = require('../src/db/database');
+const { initDb, resetDbForTesting } = require('../src/db/database');
 const { resetRateLimitStore } = require('../src/middleware/rateLimit');
 
 // Dùng CSDL SQLite in-memory tách biệt hoàn toàn với dữ liệu thật
-const memDb = getDb(':memory:');
-resetDbForTesting(memDb);
+let memDb = null;
+
+test.before(async () => {
+  memDb = await initDb(':memory:');
+  resetDbForTesting(memDb);
+});
 
 const app = require('../src/app');
 
@@ -54,10 +58,19 @@ function apiFetch(urlPath, options = {}) {
     socket.on('data', (chunk) => outChunks.push(chunk));
     res.assignSocket(socket);
 
-    res.on('finish', () => {
+    let resolved = false;
+    let fallbackBody = '';
+    const finalizeResponse = () => {
+      if (resolved) return;
+      resolved = true;
       const rawResponse = Buffer.concat(outChunks).toString('utf8');
       const headerEnd = rawResponse.indexOf('\r\n\r\n');
-      const text = headerEnd >= 0 ? rawResponse.slice(headerEnd + 4) : rawResponse;
+      const text =
+        outChunks.length > 0
+          ? headerEnd >= 0
+            ? rawResponse.slice(headerEnd + 4)
+            : rawResponse
+          : fallbackBody;
       let json = null;
       try {
         json = JSON.parse(text);
@@ -76,7 +89,18 @@ function apiFetch(urlPath, options = {}) {
         json,
         text,
       });
-    });
+    };
+
+    res.on('finish', finalizeResponse);
+    const origEnd = res.end.bind(res);
+    res.end = (chunk, ...rest) => {
+      if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
+        fallbackBody += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+      }
+      const ret = origEnd(chunk, ...rest);
+      setImmediate(finalizeResponse);
+      return ret;
+    };
 
     if (rawBody) {
       req.push(rawBody);
@@ -153,7 +177,7 @@ test('Đăng nhập hợp lệ, mã hóa SHA-256 token trong CSDL, phân quyền
   assert.ok(adminToken && adminToken.length >= 64);
 
   // Token thô không được lưu plaintext trong bảng user_sessions
-  const rawTokenInDb = memDb
+  const rawTokenInDb = await memDb
     .prepare('SELECT token FROM user_sessions WHERE token = ?')
     .get(adminToken);
   assert.equal(rawTokenInDb, undefined);
@@ -251,7 +275,7 @@ test('Đăng nhập hợp lệ, mã hóa SHA-256 token trong CSDL, phân quyền
   assert.equal(lockedLogin.status, 403);
 
   // 7. Hết hạn phiên -> tự động từ chối (401)
-  memDb.exec("UPDATE user_sessions SET expires_at = datetime('now', '-1 minute')");
+  await memDb.exec("UPDATE user_sessions SET expires_at = datetime('now', '-1 minute')");
   const expiredCheck = await apiFetch('/api/auth/me', {
     headers: { Authorization: `Bearer ${adminToken}` },
   });

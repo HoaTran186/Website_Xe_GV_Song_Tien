@@ -3,7 +3,7 @@ const { getDb, normalizePlate } = require('../db/database');
 const { calculateTeacherQuotaStatus } = require('../services/quotaService');
 const { renumberTableIds } = require('../services/idSequenceService');
 
-function listTeachers(req, res) {
+async function listTeachers(req, res) {
   try {
     const db = getDb();
     const { groupId, referenceDate } = req.query;
@@ -24,8 +24,8 @@ function listTeachers(req, res) {
     }
     query += ' ORDER BY tg.id ASC, t.id ASC';
 
-    const teachers = db.prepare(query).all(...params);
-    const allocations = db
+    const teachers = await db.prepare(query).all(...params);
+    const allocations = await db
       .prepare(
         `SELECT ca.*, oc.course_name, oc.opening_date
          FROM course_allocations ca
@@ -75,7 +75,7 @@ function normalizeTeacherName(name) {
     .toLowerCase();
 }
 
-function createTeacher(req, res) {
+async function createTeacher(req, res) {
   try {
     const db = getDb();
     const {
@@ -97,14 +97,14 @@ function createTeacher(req, res) {
       return res.status(400).json({ error: 'Vui lòng chọn Nhóm giáo viên cho giáo viên này.' });
     }
 
-    const group = db.prepare('SELECT * FROM teacher_groups WHERE id = ?').get(Number(group_id));
+    const group = await db.prepare('SELECT * FROM teacher_groups WHERE id = ?').get(Number(group_id));
     if (!group) {
       return res.status(404).json({ error: 'Nhóm giáo viên không tồn tại.' });
     }
 
     // Kiểm tra trùng tên Giáo viên (chuẩn Unicode tiếng Việt, không phân biệt hoa/thường)
     const normNewName = normalizeTeacherName(trimmedName);
-    const existingTeachers = db
+    const existingTeachers = await db
       .prepare(
         `SELECT t.id, t.full_name, tg.name AS group_name, v.license_plate
          FROM teachers t
@@ -127,7 +127,7 @@ function createTeacher(req, res) {
     const normPlate = normalizePlate(plateTrimmed);
 
     if (plateTrimmed) {
-      const existingPlate = db
+      const existingPlate = await db
         .prepare(
           `SELECT v.id, v.license_plate, v.teacher_id,
                   t.full_name AS owner_name,
@@ -155,7 +155,7 @@ function createTeacher(req, res) {
       `INSERT INTO teachers (group_id, full_name, phone, has_business_household)
        VALUES (?, ?, ?, ?)`
     );
-    const teacherInfo = insertTeacher.run(
+    const teacherInfo = await insertTeacher.run(
       Number(group_id),
       trimmedName,
       String(phone || '').trim(),
@@ -164,12 +164,12 @@ function createTeacher(req, res) {
     const teacherId = teacherInfo.lastInsertRowid;
 
     if (plateTrimmed) {
-      const existingUnassignedVehicle = db
+      const existingUnassignedVehicle = await db
         .prepare('SELECT * FROM vehicles WHERE normalized_plate = ? AND teacher_id IS NULL')
         .get(normPlate);
 
       if (existingUnassignedVehicle) {
-        db.prepare(
+        await db.prepare(
           'UPDATE vehicles SET teacher_id = ?, group_id = ?, vehicle_class = ?, max_quota = ? WHERE id = ?'
         ).run(
           teacherId,
@@ -179,7 +179,7 @@ function createTeacher(req, res) {
           existingUnassignedVehicle.id
         );
       } else {
-        db.prepare(
+        await db.prepare(
           `INSERT INTO vehicles (group_id, teacher_id, license_plate, normalized_plate, vehicle_class, max_quota)
            VALUES (?, ?, ?, ?, ?, ?)`
         ).run(
@@ -208,7 +208,7 @@ function createTeacher(req, res) {
   }
 }
 
-function updateTeacher(req, res) {
+async function updateTeacher(req, res) {
   try {
     const db = getDb();
     const { id } = req.params;
@@ -222,22 +222,24 @@ function updateTeacher(req, res) {
       max_quota,
     } = req.body;
 
-    const teacher = db.prepare('SELECT * FROM teachers WHERE id = ?').get(Number(id));
+    const teacher = await db.prepare('SELECT * FROM teachers WHERE id = ?').get(Number(id));
     if (!teacher) {
       return res.status(404).json({ error: 'Không tìm thấy giáo viên.' });
     }
 
     const trimmedName = String(full_name ?? teacher.full_name).trim();
     const normUpdatedName = normalizeTeacherName(trimmedName);
-    const dupTeacher = db
+    const otherTeachers = await db
       .prepare(
         `SELECT t.id, t.full_name, tg.name AS group_name
          FROM teachers t
          JOIN teacher_groups tg ON tg.id = t.group_id
          WHERE t.id != ?`
       )
-      .all(Number(id))
-      .find((t) => normalizeTeacherName(t.full_name) === normUpdatedName);
+      .all(Number(id));
+    const dupTeacher = otherTeachers.find(
+      (t) => normalizeTeacherName(t.full_name) === normUpdatedName
+    );
     if (dupTeacher) {
       return res.status(400).json({
         error: `Giáo viên "${dupTeacher.full_name}" đã tồn tại trong hệ thống (Nhóm: ${dupTeacher.group_name}). Vui lòng dùng tên có ký hiệu phân biệt.`,
@@ -252,7 +254,7 @@ function updateTeacher(req, res) {
           : 0
         : teacher.has_business_household;
 
-    db.prepare(
+    await db.prepare(
       `UPDATE teachers
        SET group_id = ?, full_name = ?, phone = ?, has_business_household = ?
        WHERE id = ?`
@@ -261,15 +263,15 @@ function updateTeacher(req, res) {
     if (license_plate !== undefined) {
       const plateTrimmed = String(license_plate || '').trim();
       const normPlate = normalizePlate(plateTrimmed);
-      const existingVehicle = db
+      const existingVehicle = await db
         .prepare('SELECT * FROM vehicles WHERE teacher_id = ?')
         .get(Number(id));
 
       if (!plateTrimmed && existingVehicle) {
         // Bỏ gán giáo viên nhưng giữ xe lại cho nhóm (nhóm có xe nhưng thiếu giáo viên)
-        db.prepare('UPDATE vehicles SET teacher_id = NULL WHERE id = ?').run(existingVehicle.id);
+        await db.prepare('UPDATE vehicles SET teacher_id = NULL WHERE id = ?').run(existingVehicle.id);
       } else if (plateTrimmed) {
-        const conflictPlate = db
+        const conflictPlate = await db
           .prepare(
             'SELECT * FROM vehicles WHERE normalized_plate = ? AND (teacher_id IS NULL OR teacher_id != ?)'
           )
@@ -284,8 +286,8 @@ function updateTeacher(req, res) {
         if (existingVehicle) {
           if (conflictPlate && !conflictPlate.teacher_id && conflictPlate.id !== existingVehicle.id) {
             // Tách xe cũ về xe lẻ, gán xe lẻ mới cho giáo viên này
-            db.prepare('UPDATE vehicles SET teacher_id = NULL WHERE id = ?').run(existingVehicle.id);
-            db.prepare(
+            await db.prepare('UPDATE vehicles SET teacher_id = NULL WHERE id = ?').run(existingVehicle.id);
+            await db.prepare(
               `UPDATE vehicles
                SET group_id = ?, teacher_id = ?, license_plate = ?, normalized_plate = ?, vehicle_class = ?, max_quota = ?
                WHERE id = ?`
@@ -299,7 +301,7 @@ function updateTeacher(req, res) {
               conflictPlate.id
             );
           } else {
-            db.prepare(
+            await db.prepare(
               `UPDATE vehicles
                SET group_id = ?, license_plate = ?, normalized_plate = ?, vehicle_class = ?, max_quota = ?
                WHERE teacher_id = ?`
@@ -314,7 +316,7 @@ function updateTeacher(req, res) {
           }
         } else if (conflictPlate && !conflictPlate.teacher_id) {
           // Gán xe lẻ sẵn có của nhóm cho giáo viên chưa có xe
-          db.prepare(
+          await db.prepare(
             `UPDATE vehicles
              SET group_id = ?, teacher_id = ?, license_plate = ?, normalized_plate = ?, vehicle_class = ?, max_quota = ?
              WHERE id = ?`
@@ -328,7 +330,7 @@ function updateTeacher(req, res) {
             conflictPlate.id
           );
         } else {
-          db.prepare(
+          await db.prepare(
             `INSERT INTO vehicles (group_id, teacher_id, license_plate, normalized_plate, vehicle_class, max_quota)
              VALUES (?, ?, ?, ?, ?, ?)`
           ).run(
@@ -349,13 +351,13 @@ function updateTeacher(req, res) {
   }
 }
 
-function deleteTeacher(req, res) {
+async function deleteTeacher(req, res) {
   try {
     const db = getDb();
     const { id } = req.params;
-    db.prepare('DELETE FROM teachers WHERE id = ?').run(Number(id));
-    renumberTableIds(db, 'teachers');
-    renumberTableIds(db, 'course_allocations');
+    await db.prepare('DELETE FROM teachers WHERE id = ?').run(Number(id));
+    await renumberTableIds(db, 'teachers');
+    await renumberTableIds(db, 'course_allocations');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });

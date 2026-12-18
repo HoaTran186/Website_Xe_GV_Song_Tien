@@ -62,7 +62,7 @@ function isRecordActiveOnDate(record, referenceDate) {
 /**
  * Lấy danh sách bản ghi phân bổ kèm ngày khai giảng, ngày bế giảng hiệu lực và trung tâm đào tạo
  */
-function fetchAllocationCapacityRows(db) {
+async function fetchAllocationCapacityRows(db) {
   return db
     .prepare(
       `SELECT ca.id AS allocation_id,
@@ -179,10 +179,10 @@ function calculateCenterSnapshot(rows, centerKey, referenceDate, excludeAllocati
 /**
  * Xây dựng báo cáo lưu lượng tách riêng 2 trung tâm + dòng thời gian theo từng ngày khai giảng / bế giảng
  */
-function buildTrainingCapacityReport(db, referenceDateInput) {
+async function buildTrainingCapacityReport(db, referenceDateInput) {
   const referenceDate = referenceDateInput || dayjs().format('YYYY-MM-DD');
-  const rows = fetchAllocationCapacityRows(db);
-  const allCourses = db
+  const rows = await fetchAllocationCapacityRows(db);
+  const allCourses = await db
     .prepare(
       `SELECT id, course_name, opening_date, closing_date,
               COALESCE(NULLIF(training_center, ''), 'MAIN') AS training_center
@@ -301,7 +301,7 @@ function buildTrainingCapacityReport(db, referenceDateInput) {
  * Kiểm tra CHẶN CỨNG định mức lưu lượng 1.000 (TT Chính) / 250 (TT Thuê)
  * trên toàn bộ khoảng thời gian [openingDate, closingDate] của khóa sắp lên.
  */
-function validateCenterCapacity({
+async function validateCenterCapacity({
   db,
   trainingCenter,
   openingDate,
@@ -311,7 +311,7 @@ function validateCenterCapacity({
 }) {
   const meta = getCenterMeta(trainingCenter);
   const reqCount = Number(requestedStudents || 0);
-  const rows = fetchAllocationCapacityRows(db);
+  const rows = await fetchAllocationCapacityRows(db);
 
   // Tập các ngày trọng yếu cần kiểm tra: ngày khai giảng của khóa này
   // + tất cả ngày khai giảng của các khóa cùng trung tâm nằm trong khoảng [openingDate, closingDate]
@@ -378,7 +378,7 @@ function validateCenterCapacity({
  * Kiểm tra khi Admin sửa thông tin khóa (đổi trung tâm MAIN <-> RENTED, đổi ngày khai giảng/bế giảng)
  * để đảm bảo toàn bộ học viên đã lên của khóa đó không làm tràn định mức trung tâm đích.
  */
-function validateCourseUpdateCapacity({
+async function validateCourseUpdateCapacity({
   db,
   courseId,
   nextTrainingCenter,
@@ -386,7 +386,7 @@ function validateCourseUpdateCapacity({
   nextClosingDate = '',
 }) {
   const meta = getCenterMeta(nextTrainingCenter);
-  const allRows = fetchAllocationCapacityRows(db);
+  const allRows = await fetchAllocationCapacityRows(db);
 
   // Tách bản ghi thuộc khóa đang sửa và bản ghi của các khóa khác
   const courseRows = allRows.filter((r) => Number(r.course_id) === Number(courseId));

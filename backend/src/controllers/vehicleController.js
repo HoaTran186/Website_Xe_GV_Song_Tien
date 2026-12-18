@@ -3,12 +3,12 @@ const { getDb, normalizePlate } = require('../db/database');
 const { calculateTeacherQuotaStatus } = require('../services/quotaService');
 const { renumberTableIds } = require('../services/idSequenceService');
 
-function listAllVehicles(req, res) {
+async function listAllVehicles(req, res) {
   try {
     const db = getDb();
     const refDate = req.query.referenceDate || dayjs().format('YYYY-MM-DD');
 
-    const vehicles = db
+    const vehicles = await db
       .prepare(
         `SELECT v.*,
                 t.id AS teacher_id, t.full_name, t.phone, t.has_business_household,
@@ -21,7 +21,7 @@ function listAllVehicles(req, res) {
       )
       .all();
 
-    const allocations = db
+    const allocations = await db
       .prepare(
         `SELECT ca.*, oc.course_name, oc.opening_date,
                 COALESCE(NULLIF(ca.closing_date, ''), oc.closing_date, '') AS closing_date
@@ -63,7 +63,7 @@ function listAllVehicles(req, res) {
   }
 }
 
-function createStandaloneVehicle(req, res) {
+async function createStandaloneVehicle(req, res) {
   try {
     const db = getDb();
     const { group_id, license_plate, vehicle_class, max_quota, teacher_id } = req.body;
@@ -76,7 +76,7 @@ function createStandaloneVehicle(req, res) {
     }
 
     const normPlate = normalizePlate(plateTrimmed);
-    const existing = db
+    const existing = await db
       .prepare(
         `SELECT v.id, v.license_plate, t.full_name AS owner_name, tg.name AS group_name
          FROM vehicles v
@@ -93,7 +93,7 @@ function createStandaloneVehicle(req, res) {
       });
     }
 
-    const info = db
+    const info = await db
       .prepare(
         `INSERT INTO vehicles (group_id, teacher_id, license_plate, normalized_plate, vehicle_class, max_quota)
          VALUES (?, ?, ?, ?, ?, ?)`
@@ -120,13 +120,13 @@ function createStandaloneVehicle(req, res) {
   }
 }
 
-function updateVehicle(req, res) {
+async function updateVehicle(req, res) {
   try {
     const db = getDb();
     const { id } = req.params;
     const { group_id, license_plate, vehicle_class, max_quota, teacher_id } = req.body;
 
-    const existing = db.prepare('SELECT * FROM vehicles WHERE id = ?').get(Number(id));
+    const existing = await db.prepare('SELECT * FROM vehicles WHERE id = ?').get(Number(id));
     if (!existing) {
       return res.status(404).json({ error: 'Không tìm thấy xe đào tạo.' });
     }
@@ -137,7 +137,7 @@ function updateVehicle(req, res) {
     }
 
     const nextNormPlate = normalizePlate(nextPlate);
-    const conflict = db
+    const conflict = await db
       .prepare(
         `SELECT v.id, v.license_plate, t.full_name AS owner_name, tg.name AS group_name
          FROM vehicles v
@@ -160,33 +160,33 @@ function updateVehicle(req, res) {
     const nextTeacherId =
       teacher_id !== undefined ? (teacher_id ? Number(teacher_id) : null) : existing.teacher_id;
 
-    db.prepare(
+    await db.prepare(
       `UPDATE vehicles
        SET group_id = ?, teacher_id = ?, license_plate = ?, normalized_plate = ?, vehicle_class = ?, max_quota = ?
        WHERE id = ?`
     ).run(nextGroupId, nextTeacherId, nextPlate, nextNormPlate, nextClass, nextQuota, Number(id));
 
-    const updated = db.prepare('SELECT * FROM vehicles WHERE id = ?').get(Number(id));
+    const updated = await db.prepare('SELECT * FROM vehicles WHERE id = ?').get(Number(id));
     res.json(updated);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 }
 
-function deleteVehicle(req, res) {
+async function deleteVehicle(req, res) {
   try {
     const db = getDb();
     const { id } = req.params;
-    db.prepare('DELETE FROM vehicles WHERE id = ?').run(Number(id));
-    renumberTableIds(db, 'vehicles');
-    renumberTableIds(db, 'course_allocations');
+    await db.prepare('DELETE FROM vehicles WHERE id = ?').run(Number(id));
+    await renumberTableIds(db, 'vehicles');
+    await renumberTableIds(db, 'course_allocations');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 }
 
-function searchVehiclesByPlate(req, res) {
+async function searchVehiclesByPlate(req, res) {
   try {
     const db = getDb();
     const rawQuery = String(req.query.plate || '').trim();
@@ -206,9 +206,9 @@ function searchVehiclesByPlate(req, res) {
 
     let vehicles;
     if (!normQuery) {
-      vehicles = db.prepare(`${baseSql} ORDER BY v.license_plate ASC`).all();
+      vehicles = await db.prepare(`${baseSql} ORDER BY v.license_plate ASC`).all();
     } else {
-      vehicles = db
+      vehicles = await db
         .prepare(
           `${baseSql}
            WHERE v.normalized_plate LIKE ? OR UPPER(v.license_plate) LIKE ?
@@ -217,7 +217,7 @@ function searchVehiclesByPlate(req, res) {
         .all(`%${normQuery}%`, `%${rawQuery.toUpperCase()}%`);
     }
 
-    const allocations = db
+    const allocations = await db
       .prepare(
         `SELECT ca.*, oc.course_name, oc.opening_date,
                 COALESCE(NULLIF(ca.closing_date, ''), oc.closing_date, '') AS effective_closing_date,

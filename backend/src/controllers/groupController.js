@@ -5,13 +5,13 @@ const { calculateTeacherQuotaStatus } = require('../services/quotaService');
 const { evaluateGroupAttentionStatus } = require('../services/attentionService');
 const { renumberAllBusinessTables } = require('../services/idSequenceService');
 
-function listGroups(req, res) {
+async function listGroups(req, res) {
   try {
     const db = getDb();
     const referenceDate = req.query.referenceDate || dayjs().format('YYYY-MM-DD');
 
-    const groups = db.prepare('SELECT * FROM teacher_groups ORDER BY id ASC').all();
-    const teachers = db
+    const groups = await db.prepare('SELECT * FROM teacher_groups ORDER BY id ASC').all();
+    const teachers = await db
       .prepare(
         `SELECT t.*, tg.name AS group_name, tg.has_business_household AS group_has_business_household,
                 v.id AS vehicle_id, v.license_plate, v.vehicle_class, COALESCE(v.max_quota, 5) AS max_quota
@@ -23,7 +23,7 @@ function listGroups(req, res) {
       .all();
 
     // Các xe thuộc nhóm nhưng chưa có giáo viên cố định (nhóm có xe nhưng thiếu giáo viên)
-    const spareVehicles = db
+    const spareVehicles = await db
       .prepare(
         `SELECT v.*, tg.name AS group_name
          FROM vehicles v
@@ -33,7 +33,7 @@ function listGroups(req, res) {
       )
       .all();
 
-    const allocations = db
+    const allocations = await db
       .prepare(
         `SELECT ca.*, oc.course_name, oc.opening_date,
                 COALESCE(NULLIF(ca.closing_date, ''), oc.closing_date, '') AS closing_date,
@@ -46,7 +46,7 @@ function listGroups(req, res) {
       )
       .all();
 
-    const courses = db.prepare('SELECT * FROM opening_courses ORDER BY opening_date ASC').all();
+    const courses = await db.prepare('SELECT * FROM opening_courses ORDER BY opening_date ASC').all();
 
     const result = groups.map((group) => {
       const groupTeachers = teachers.filter((t) => Number(t.group_id) === Number(group.id));
@@ -140,7 +140,7 @@ function listGroups(req, res) {
   }
 }
 
-function createGroup(req, res) {
+async function createGroup(req, res) {
   try {
     const db = getDb();
     const { name, has_business_household, business_household_info, notes } = req.body;
@@ -150,7 +150,7 @@ function createGroup(req, res) {
       return res.status(400).json({ error: 'Tên nhóm giáo viên phải từ 2 đến 100 ký tự.' });
     }
 
-    const existing = db.prepare('SELECT id FROM teacher_groups WHERE name = ?').get(trimmedName);
+    const existing = await db.prepare('SELECT id FROM teacher_groups WHERE name = ?').get(trimmedName);
     if (existing) {
       return res.status(400).json({ error: `Nhóm giáo viên "${trimmedName}" đã tồn tại.` });
     }
@@ -159,14 +159,14 @@ function createGroup(req, res) {
       `INSERT INTO teacher_groups (name, has_business_household, business_household_info, notes)
        VALUES (?, ?, ?, ?)`
     );
-    const info = stmt.run(
+    const info = await stmt.run(
       trimmedName,
       has_business_household ? 1 : 0,
       business_household_info || '',
       notes || ''
     );
 
-    const created = db.prepare('SELECT * FROM teacher_groups WHERE id = ?').get(info.lastInsertRowid);
+    const created = await db.prepare('SELECT * FROM teacher_groups WHERE id = ?').get(info.lastInsertRowid);
     res.status(201).json({
       ...created,
       has_business_household: Boolean(created.has_business_household),
@@ -176,7 +176,7 @@ function createGroup(req, res) {
   }
 }
 
-function updateGroup(req, res) {
+async function updateGroup(req, res) {
   try {
     const db = getDb();
     const { id } = req.params;
@@ -187,7 +187,7 @@ function updateGroup(req, res) {
       return res.status(400).json({ error: 'Tên nhóm giáo viên phải từ 2 đến 100 ký tự.' });
     }
 
-    db.prepare(
+    await db.prepare(
       `UPDATE teacher_groups
        SET name = ?, has_business_household = ?, business_household_info = ?, notes = ?
        WHERE id = ?`
@@ -199,7 +199,7 @@ function updateGroup(req, res) {
       Number(id)
     );
 
-    const updated = db.prepare('SELECT * FROM teacher_groups WHERE id = ?').get(Number(id));
+    const updated = await db.prepare('SELECT * FROM teacher_groups WHERE id = ?').get(Number(id));
     if (!updated) {
       return res.status(404).json({ error: 'Không tìm thấy nhóm giáo viên.' });
     }
@@ -213,22 +213,22 @@ function updateGroup(req, res) {
   }
 }
 
-function deleteGroup(req, res) {
+async function deleteGroup(req, res) {
   try {
     const db = getDb();
     const { id } = req.params;
-    db.prepare('DELETE FROM teacher_groups WHERE id = ?').run(Number(id));
-    renumberAllBusinessTables(db);
+    await db.prepare('DELETE FROM teacher_groups WHERE id = ?').run(Number(id));
+    await renumberAllBusinessTables(db);
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 }
 
-function listAttentionGroups(req, res) {
+async function listAttentionGroups(req, res) {
   try {
     const db = getDb();
-    const report = getAttentionGroups(db);
+    const report = await getAttentionGroups(db);
     res.json(report);
   } catch (err) {
     res.status(500).json({ error: err.message });

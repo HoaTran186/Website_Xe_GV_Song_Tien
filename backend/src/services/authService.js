@@ -113,16 +113,16 @@ function hashSessionToken(rawToken) {
   return crypto.createHash('sha256').update(String(rawToken || '')).digest('hex');
 }
 
-function findUserByUsername(username) {
+async function findUserByUsername(username) {
   const db = getDb();
   return db
     .prepare('SELECT * FROM users WHERE username = ?')
     .get(String(username || '').trim().toLowerCase());
 }
 
-function findUserById(id) {
+async function findUserById(id) {
   const db = getDb();
-  const row = db
+  const row = await db
     .prepare(
       `SELECT id, username, full_name, role,
               COALESCE(is_active, 1) AS is_active,
@@ -140,18 +140,18 @@ function findUserById(id) {
   };
 }
 
-function cleanupExpiredSessions(db = getDb()) {
-  db.prepare(
+async function cleanupExpiredSessions(db = getDb()) {
+  await db.prepare(
     "DELETE FROM user_sessions WHERE expires_at IS NULL OR expires_at <= datetime('now')"
   ).run();
 }
 
-function createSession(userId, ttlHours = SESSION_TTL_HOURS) {
+async function createSession(userId, ttlHours = SESSION_TTL_HOURS) {
   const db = getDb();
-  cleanupExpiredSessions(db);
+  await cleanupExpiredSessions(db);
 
   // Giới hạn số thiết bị đăng nhập đồng thời trên cùng 1 tài khoản
-  const existing = db
+  const existing = await db
     .prepare(
       `SELECT token FROM user_sessions
        WHERE user_id = ?
@@ -163,7 +163,7 @@ function createSession(userId, ttlHours = SESSION_TTL_HOURS) {
     const toRemove = existing.slice(MAX_CONCURRENT_SESSIONS_PER_USER - 1);
     const delStmt = db.prepare('DELETE FROM user_sessions WHERE token = ?');
     for (const s of toRemove) {
-      delStmt.run(s.token);
+      await delStmt.run(s.token);
     }
   }
 
@@ -171,7 +171,7 @@ function createSession(userId, ttlHours = SESSION_TTL_HOURS) {
   const tokenHash = hashSessionToken(rawToken);
   const safeTtl = Math.max(1, Math.floor(Number(ttlHours) || SESSION_TTL_HOURS));
 
-  db.prepare(
+  await db.prepare(
     `INSERT INTO user_sessions (token, user_id, expires_at)
      VALUES (?, ?, datetime('now', ?))`
   ).run(tokenHash, userId, `+${safeTtl} hours`);
@@ -179,33 +179,33 @@ function createSession(userId, ttlHours = SESSION_TTL_HOURS) {
   return rawToken;
 }
 
-function deleteSession(rawToken) {
+async function deleteSession(rawToken) {
   if (!rawToken) return;
   const db = getDb();
-  db.prepare('DELETE FROM user_sessions WHERE token = ?').run(hashSessionToken(rawToken));
+  await db.prepare('DELETE FROM user_sessions WHERE token = ?').run(hashSessionToken(rawToken));
 }
 
-function deleteAllUserSessions(userId) {
+async function deleteAllUserSessions(userId) {
   const db = getDb();
-  db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(Number(userId));
+  await db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(Number(userId));
 }
 
-function deleteOtherUserSessions(userId, keepRawToken) {
+async function deleteOtherUserSessions(userId, keepRawToken) {
   const db = getDb();
   if (!keepRawToken) {
     return deleteAllUserSessions(userId);
   }
-  db.prepare('DELETE FROM user_sessions WHERE user_id = ? AND token != ?').run(
+  await db.prepare('DELETE FROM user_sessions WHERE user_id = ? AND token != ?').run(
     Number(userId),
     hashSessionToken(keepRawToken)
   );
 }
 
-function getUserByToken(rawToken) {
+async function getUserByToken(rawToken) {
   if (!rawToken) return null;
   const db = getDb();
   const tokenHash = hashSessionToken(rawToken);
-  const row = db
+  const row = await db
     .prepare(
       `SELECT u.id, u.username, u.full_name, u.role,
               COALESCE(u.is_active, 1) AS is_active,
@@ -240,7 +240,7 @@ function getUserByToken(rawToken) {
  * - Nếu CSDL hoàn toàn trống và chưa đặt biến môi trường, tạo 1 tài khoản admin duy nhất
  *   với mật khẩu ngẫu nhiên mạnh và chỉ in 1 lần ra log máy chủ (KHÔNG hardcode mật khẩu yếu trong mã nguồn).
  */
-function seedDefaultUsers(db) {
+async function seedDefaultUsers(db) {
   const envAdminUsername = String(process.env.INITIAL_ADMIN_USERNAME || 'admin')
     .trim()
     .toLowerCase();
@@ -248,33 +248,33 @@ function seedDefaultUsers(db) {
   const envAdminName = String(process.env.INITIAL_ADMIN_NAME || 'Quản Trị Viên Sông Tiền').trim();
 
   if (envAdminPassword) {
-    const existingAdmin = db
+    const existingAdmin = await db
       .prepare('SELECT * FROM users WHERE username = ?')
       .get(envAdminUsername);
 
     if (!existingAdmin) {
       const { hash, salt } = hashPassword(envAdminPassword);
-      db.prepare(
+      await db.prepare(
         `INSERT INTO users (username, password_hash, salt, full_name, role, is_active)
          VALUES (?, ?, ?, ?, 'admin', 1)`
       ).run(envAdminUsername, hash, salt, envAdminName);
     } else if (!verifyPassword(envAdminPassword, existingAdmin.password_hash, existingAdmin.salt)) {
       const { hash, salt } = hashPassword(envAdminPassword);
-      db.prepare(
+      await db.prepare(
         `UPDATE users
          SET password_hash = ?, salt = ?, role = 'admin', is_active = 1
          WHERE id = ?`
       ).run(hash, salt, existingAdmin.id);
-      db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(existingAdmin.id);
+      await db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(existingAdmin.id);
     }
     return;
   }
 
-  const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get();
-  if (!userCount || userCount.count === 0) {
+  const userCount = await db.prepare('SELECT COUNT(*) as count FROM users').get();
+  if (!userCount || Number(userCount.count) === 0) {
     const generatedPassword = `${crypto.randomBytes(9).toString('base64url')}A9`;
     const { hash, salt } = hashPassword(generatedPassword);
-    db.prepare(
+    await db.prepare(
       `INSERT INTO users (username, password_hash, salt, full_name, role, is_active)
        VALUES (?, ?, ?, ?, 'admin', 1)`
     ).run(envAdminUsername, hash, salt, envAdminName);

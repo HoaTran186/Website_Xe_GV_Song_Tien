@@ -20,7 +20,7 @@ const {
   clearAllFailedLoginsForUsername,
 } = require('../middleware/rateLimit');
 
-function login(req, res) {
+async function login(req, res) {
   try {
     const { username, password } = req.body || {};
     const cleanUsername = String(username || '').trim().toLowerCase();
@@ -30,7 +30,7 @@ function login(req, res) {
       return res.status(400).json({ error: 'Vui lòng nhập Tên đăng nhập và Mật khẩu.' });
     }
 
-    const user = findUserByUsername(cleanUsername);
+    const user = await findUserByUsername(cleanUsername);
     if (!user) {
       verifyDummyPassword(cleanPassword);
       recordFailedLogin(req, cleanUsername);
@@ -50,7 +50,7 @@ function login(req, res) {
     }
 
     clearFailedLogin(req, cleanUsername);
-    const token = createSession(user.id);
+    const token = await createSession(user.id);
 
     res.json({
       token,
@@ -75,10 +75,10 @@ function getMe(req, res) {
   res.json({ user: req.user });
 }
 
-function logout(req, res) {
+async function logout(req, res) {
   try {
     if (req.token) {
-      deleteSession(req.token);
+      await deleteSession(req.token);
     }
     res.json({ message: 'Đăng xuất thành công.' });
   } catch (err) {
@@ -86,7 +86,7 @@ function logout(req, res) {
   }
 }
 
-function changeMyPassword(req, res) {
+async function changeMyPassword(req, res) {
   try {
     const db = getDb();
     const { current_password, new_password } = req.body || {};
@@ -99,7 +99,7 @@ function changeMyPassword(req, res) {
         .json({ error: 'Vui lòng nhập đầy đủ Mật khẩu hiện tại và Mật khẩu mới.' });
     }
 
-    const userRecord = db
+    const userRecord = await db
       .prepare('SELECT * FROM users WHERE id = ?')
       .get(Number(req.user.id));
 
@@ -128,12 +128,12 @@ function changeMyPassword(req, res) {
     }
 
     const { hash, salt } = hashPassword(newPwd);
-    db.prepare(
+    await db.prepare(
       'UPDATE users SET password_hash = ?, salt = ?, must_change_password = 0 WHERE id = ?'
     ).run(hash, salt, Number(req.user.id));
 
     // Đăng xuất tất cả các thiết bị khác để bảo vệ tài khoản ngay lập tức
-    deleteOtherUserSessions(req.user.id, req.token);
+    await deleteOtherUserSessions(req.user.id, req.token);
 
     res.json({
       message: 'Đổi mật khẩu thành công! Tất cả các thiết bị khác đã được đăng xuất tự động.',
@@ -144,11 +144,11 @@ function changeMyPassword(req, res) {
 }
 
 // ================= ADMIN USER MANAGEMENT =================
-function listUsers(req, res) {
+async function listUsers(req, res) {
   try {
     const db = getDb();
-    cleanupExpiredSessions(db);
-    const users = db
+    await cleanupExpiredSessions(db);
+    const users = await db
       .prepare(
         `SELECT u.id, u.username, u.full_name, u.role,
                 COALESCE(u.is_active, 1) AS is_active,
@@ -174,7 +174,7 @@ function listUsers(req, res) {
   }
 }
 
-function createUser(req, res) {
+async function createUser(req, res) {
   try {
     const db = getDb();
     const { username, password, full_name, role } = req.body || {};
@@ -197,7 +197,7 @@ function createUser(req, res) {
       return res.status(400).json({ error: passwordCheck.error });
     }
 
-    const existing = findUserByUsername(usernameCheck.value);
+    const existing = await findUserByUsername(usernameCheck.value);
     if (existing) {
       return res
         .status(400)
@@ -205,28 +205,28 @@ function createUser(req, res) {
     }
 
     const { hash, salt } = hashPassword(cleanPassword);
-    const info = db
+    const info = await db
       .prepare(
         `INSERT INTO users (username, password_hash, salt, full_name, role, is_active)
          VALUES (?, ?, ?, ?, ?, 1)`
       )
       .run(usernameCheck.value, hash, salt, cleanFullName, targetRole);
 
-    const created = findUserById(info.lastInsertRowid);
+    const created = await findUserById(info.lastInsertRowid);
     res.status(201).json({ ...created, active_sessions: 0 });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 }
 
-function updateUser(req, res) {
+async function updateUser(req, res) {
   try {
     const db = getDb();
     const { id } = req.params;
     const { full_name, role, password, is_active } = req.body || {};
     const targetId = Number(id);
 
-    const existing = findUserById(targetId);
+    const existing = await findUserById(targetId);
     if (!existing) {
       return res.status(404).json({ error: 'Tài khoản không tồn tại.' });
     }
@@ -253,14 +253,14 @@ function updateUser(req, res) {
         return res.status(400).json({ error: passwordCheck.error });
       }
       const { hash, salt } = hashPassword(String(password));
-      db.prepare(
+      await db.prepare(
         `UPDATE users
          SET full_name = ?, role = ?, is_active = ?, password_hash = ?, salt = ?, must_change_password = 0
          WHERE id = ?`
       ).run(targetFullName, targetRole, targetActive, hash, salt, targetId);
       clearAllFailedLoginsForUsername(existing.username);
     } else {
-      db.prepare(
+      await db.prepare(
         `UPDATE users
          SET full_name = ?, role = ?, is_active = ?
          WHERE id = ?`
@@ -272,20 +272,20 @@ function updateUser(req, res) {
     const lockedNow = targetActive === 0;
     if (passwordProvided || roleChanged || lockedNow) {
       if (isSelf) {
-        deleteOtherUserSessions(targetId, req.token);
+        await deleteOtherUserSessions(targetId, req.token);
       } else {
-        deleteAllUserSessions(targetId);
+        await deleteAllUserSessions(targetId);
       }
     }
 
-    const updated = findUserById(targetId);
+    const updated = await findUserById(targetId);
     res.json(updated);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 }
 
-function resetUserPassword(req, res) {
+async function resetUserPassword(req, res) {
   try {
     const db = getDb();
     const targetId = Number(req.params.id);
@@ -297,7 +297,7 @@ function resetUserPassword(req, res) {
       });
     }
 
-    const existing = findUserById(targetId);
+    const existing = await findUserById(targetId);
     if (!existing) {
       return res.status(404).json({ error: 'Tài khoản không tồn tại.' });
     }
@@ -318,17 +318,17 @@ function resetUserPassword(req, res) {
     const requireChange = Boolean(must_change_password) ? 1 : 0;
     const { hash, salt } = hashPassword(finalPassword);
 
-    db.prepare(
+    await db.prepare(
       `UPDATE users
        SET password_hash = ?, salt = ?, must_change_password = ?
        WHERE id = ?`
     ).run(hash, salt, requireChange, targetId);
 
     // Thu hồi mọi phiên cũ & gỡ khóa chống brute-force để nhân viên đăng nhập được ngay bằng MK mới
-    deleteAllUserSessions(targetId);
+    await deleteAllUserSessions(targetId);
     clearAllFailedLoginsForUsername(existing.username);
 
-    const updated = findUserById(targetId);
+    const updated = await findUserById(targetId);
     res.json({
       user: updated,
       temporary_password: finalPassword,
@@ -340,22 +340,22 @@ function resetUserPassword(req, res) {
   }
 }
 
-function revokeUserSessions(req, res) {
+async function revokeUserSessions(req, res) {
   try {
     const targetId = Number(req.params.id);
-    const existing = findUserById(targetId);
+    const existing = await findUserById(targetId);
     if (!existing) {
       return res.status(404).json({ error: 'Tài khoản không tồn tại.' });
     }
 
     if (targetId === Number(req.user.id)) {
-      deleteOtherUserSessions(targetId, req.token);
+      await deleteOtherUserSessions(targetId, req.token);
       return res.json({
         message: 'Đã đăng xuất toàn bộ các thiết bị khác của tài khoản bạn.',
       });
     }
 
-    deleteAllUserSessions(targetId);
+    await deleteAllUserSessions(targetId);
     res.json({
       message: `Đã thu hồi toàn bộ phiên đăng nhập của tài khoản "${existing.username}".`,
     });
@@ -364,7 +364,7 @@ function revokeUserSessions(req, res) {
   }
 }
 
-function deleteUser(req, res) {
+async function deleteUser(req, res) {
   try {
     const db = getDb();
     const { id } = req.params;
@@ -373,13 +373,13 @@ function deleteUser(req, res) {
       return res.status(400).json({ error: 'Bạn không thể tự xóa tài khoản của chính mình.' });
     }
 
-    const existing = findUserById(Number(id));
+    const existing = await findUserById(Number(id));
     if (!existing) {
       return res.status(404).json({ error: 'Tài khoản không tồn tại.' });
     }
 
-    deleteAllUserSessions(Number(id));
-    db.prepare('DELETE FROM users WHERE id = ?').run(Number(id));
+    await deleteAllUserSessions(Number(id));
+    await db.prepare('DELETE FROM users WHERE id = ?').run(Number(id));
     res.json({ message: `Đã xóa tài khoản "${existing.username}".` });
   } catch (err) {
     res.status(500).json({ error: err.message });

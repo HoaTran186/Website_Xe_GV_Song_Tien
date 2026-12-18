@@ -56,10 +56,10 @@ function evaluateGroupAttentionStatus(group, allCourses, groupAllocations) {
   };
 }
 
-function getAttentionGroups(db) {
-  const groups = db.prepare('SELECT * FROM teacher_groups ORDER BY id ASC').all();
-  const courses = db.prepare('SELECT * FROM opening_courses ORDER BY opening_date ASC').all();
-  const allocations = db
+async function getAttentionGroups(db) {
+  const groups = await db.prepare('SELECT * FROM teacher_groups ORDER BY id ASC').all();
+  const courses = await db.prepare('SELECT * FROM opening_courses ORDER BY opening_date ASC').all();
+  const allocations = await db
     .prepare(
       `SELECT ca.*, COALESCE(ca.allocating_group_id, t.group_id) AS effective_group_id, t.group_id AS teacher_group_id
        FROM course_allocations ca

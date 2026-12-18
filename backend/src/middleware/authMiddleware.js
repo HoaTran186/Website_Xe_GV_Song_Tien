@@ -8,7 +8,7 @@ function extractToken(req) {
   return req.headers['x-auth-token'] || null;
 }
 
-function authenticate(req, res, next) {
+async function authenticate(req, res, next) {
   const token = extractToken(req);
   if (!token) {
     req.user = null;
@@ -16,7 +16,7 @@ function authenticate(req, res, next) {
   }
 
   try {
-    const user = getUserByToken(token);
+    const user = await getUserByToken(token);
     req.user = user;
     req.token = token;
   } catch (err) {

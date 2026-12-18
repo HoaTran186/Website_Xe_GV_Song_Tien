@@ -35,10 +35,10 @@ const TABLE_SCHEMAS = {
   },
 };
 
-function syncSqliteSequence(db, tableName, maxId) {
-  db.prepare('DELETE FROM sqlite_sequence WHERE name = ?').run(tableName);
+async function syncSqliteSequence(db, tableName, maxId) {
+  await db.prepare('DELETE FROM sqlite_sequence WHERE name = ?').run(tableName);
   if (maxId > 0) {
-    db.prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)').run(tableName, maxId);
+    await db.prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)').run(tableName, maxId);
   }
 }
 
@@ -46,19 +46,19 @@ function syncSqliteSequence(db, tableName, maxId) {
  * Đánh lại ID của một bảng về 1..N theo đúng thứ tự hiển thị.
  * Trả về Map(oldId -> newId) để caller có thể tra ID mới nếu cần.
  */
-function renumberTableIds(db, tableName, customOrderBy = null) {
+async function renumberTableIds(db, tableName, customOrderBy = null) {
   const schema = TABLE_SCHEMAS[tableName];
   if (!schema) {
     throw new Error(`Không hỗ trợ đánh lại ID cho bảng: ${tableName}`);
   }
 
   const orderBy = customOrderBy || schema.orderBy;
-  const rows = db.prepare(`SELECT id FROM ${tableName} ORDER BY ${orderBy}`).all();
+  const rows = await db.prepare(`SELECT id FROM ${tableName} ORDER BY ${orderBy}`).all();
   const count = rows.length;
   const idMap = new Map();
 
   if (count === 0) {
-    syncSqliteSequence(db, tableName, 0);
+    await syncSqliteSequence(db, tableName, 0);
     return idMap;
   }
 
@@ -74,62 +74,54 @@ function renumberTableIds(db, tableName, customOrderBy = null) {
   }
 
   if (alreadySequential) {
-    syncSqliteSequence(db, tableName, count);
+    await syncSqliteSequence(db, tableName, count);
     return idMap;
   }
 
   // Dịch chuyển 2 pha qua khoảng tạm disjoint hoàn toàn để tránh đụng UNIQUE PK
   const offset = maxOldId + count + 10000;
 
-  db.exec('PRAGMA foreign_keys = OFF;');
-  db.exec('BEGIN TRANSACTION;');
+  await db.exec('PRAGMA foreign_keys = OFF;');
   try {
-    const updateParentTemp = db.prepare(`UPDATE ${tableName} SET id = ? WHERE id = ?`);
-    const updateChildTemps = schema.references.map((ref) => ({
-      ...ref,
-      stmt: db.prepare(`UPDATE ${ref.table} SET ${ref.column} = ? WHERE ${ref.column} = ?`),
-    }));
-
-    // Pha 1: Đưa toàn bộ ID cũ -> newId + offset (vùng hoàn toàn không trùng với oldId)
-    for (const [oldId, newId] of idMap.entries()) {
-      const tempId = newId + offset;
-      for (const child of updateChildTemps) {
-        child.stmt.run(tempId, oldId);
+    await db.transaction(async (tx) => {
+      // Pha 1: Đưa toàn bộ ID cũ -> newId + offset (vùng hoàn toàn không trùng với oldId)
+      for (const [oldId, newId] of idMap.entries()) {
+        const tempId = newId + offset;
+        for (const ref of schema.references) {
+          await tx
+            .prepare(`UPDATE ${ref.table} SET ${ref.column} = ? WHERE ${ref.column} = ?`)
+            .run(tempId, oldId);
+        }
+        await tx.prepare(`UPDATE ${tableName} SET id = ? WHERE id = ?`).run(tempId, oldId);
       }
-      updateParentTemp.run(tempId, oldId);
-    }
 
-    // Pha 2: Hạ từ tempId -> newId (1..N)
-    db.prepare(`UPDATE ${tableName} SET id = id - ? WHERE id > ?`).run(offset, offset);
-    for (const ref of schema.references) {
-      db.prepare(`UPDATE ${ref.table} SET ${ref.column} = ${ref.column} - ? WHERE ${ref.column} > ?`).run(
-        offset,
-        offset
-      );
-    }
+      // Pha 2: Hạ từ tempId -> newId (1..N)
+      await tx.prepare(`UPDATE ${tableName} SET id = id - ? WHERE id > ?`).run(offset, offset);
+      for (const ref of schema.references) {
+        await tx
+          .prepare(`UPDATE ${ref.table} SET ${ref.column} = ${ref.column} - ? WHERE ${ref.column} > ?`)
+          .run(offset, offset);
+      }
 
-    syncSqliteSequence(db, tableName, count);
-    db.exec('COMMIT;');
-  } catch (err) {
-    db.exec('ROLLBACK;');
-    throw err;
+      await syncSqliteSequence(tx, tableName, count);
+    });
   } finally {
-    db.exec('PRAGMA foreign_keys = ON;');
+    await db.exec('PRAGMA foreign_keys = ON;');
   }
 
   return idMap;
 }
 
-function renumberCourses(db) {
+async function renumberCourses(db) {
   return renumberTableIds(db, 'opening_courses');
 }
 
-function renumberAllBusinessTables(db) {
-  renumberTableIds(db, 'teacher_groups');
-  renumberTableIds(db, 'teachers');
-  renumberTableIds(db, 'vehicles');
-  renumberTableIds(db, 'opening_courses');
-  renumberTableIds(db, 'course_allocations');
+async function renumberAllBusinessTables(db) {
+  await renumberTableIds(db, 'teacher_groups');
+  await renumberTableIds(db, 'teachers');
+  await renumberTableIds(db, 'vehicles');
+  await renumberTableIds(db, 'opening_courses');
+  await renumberTableIds(db, 'course_allocations');
 }
 
 module.exports = {
