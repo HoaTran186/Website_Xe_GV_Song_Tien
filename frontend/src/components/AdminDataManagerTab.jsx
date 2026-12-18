@@ -23,7 +23,7 @@ import { downloadTableSampleExcel, parseExcelFileToRows } from './ExcelImportBox
 import ResetPasswordModal from './ResetPasswordModal';
 import AdminOverviewDashboard from './AdminOverviewDashboard';
 import SearchableSelect from './SearchableSelect';
-import { formatDateVN, toISODate, detectCourseClass } from '../utils/dateFormat';
+import { formatDateVN, toISODate, detectCourseClass, normalizeVehicleClass } from '../utils/dateFormat';
 
 function highlightMatch(text, query) {
   if (!text && text !== 0) return '';
@@ -56,6 +56,9 @@ export default function AdminDataManagerTab({
   const [subTab, setSubTab] = useState('overview');
   const [teacherSearch, setTeacherSearch] = useState('');
   const [teacherTypeFilter, setTeacherTypeFilter] = useState('all'); // 'all' | 'paired' | 'teacher_only' | 'vehicle_only'
+  const [teacherClassFilter, setTeacherClassFilter] = useState('ALL'); // 'ALL' | 'B1' | 'B2' | 'C1' | 'C'
+  const [teacherHkdFilter, setTeacherHkdFilter] = useState('ALL'); // 'ALL' | 'HAS_HKD' | 'NO_HKD'
+  const [expandedTeacherGroupIds, setExpandedTeacherGroupIds] = useState({});
   const [teacherEntryMode, setTeacherEntryMode] = useState('BOTH'); // 'BOTH' | 'TEACHER_ONLY' | 'VEHICLE_ONLY'
   const [groupSearch, setGroupSearch] = useState('');
   const [courseSearch, setCourseSearch] = useState('');
@@ -144,6 +147,14 @@ export default function AdminDataManagerTab({
       if (teacherTypeFilter !== 'all' && row.rowType !== teacherTypeFilter) {
         return false;
       }
+      if (teacherClassFilter !== 'ALL') {
+        if (!row.license_plate) return false;
+        const normCls = normalizeVehicleClass(row.vehicle_class || 'B2');
+        if (normCls !== teacherClassFilter) return false;
+      }
+      if (teacherHkdFilter === 'HAS_HKD' && !row.has_business_household) return false;
+      if (teacherHkdFilter === 'NO_HKD' && row.has_business_household) return false;
+
       if (!q) return true;
       const name = row.full_name.toLowerCase();
       const phone = row.phone.toLowerCase();
@@ -167,7 +178,52 @@ export default function AdminDataManagerTab({
         typeLabel.includes(q)
       );
     });
-  }, [unifiedTeacherVehicleRows, teacherSearch, teacherTypeFilter]);
+  }, [unifiedTeacherVehicleRows, teacherSearch, teacherTypeFilter, teacherClassFilter, teacherHkdFilter]);
+
+  const groupedTeacherVehicleByGroup = useMemo(() => {
+    const map = new Map();
+    for (const row of filteredTeachers) {
+      const gKey = String(row.group_id || '0');
+      if (!map.has(gKey)) {
+        map.set(gKey, {
+          group_id: row.group_id,
+          group_name: row.group_name || 'Chưa phân nhóm',
+          items: [],
+          pairedCount: 0,
+          teacherOnlyCount: 0,
+          vehicleOnlyCount: 0,
+          classes: new Set(),
+        });
+      }
+      const bucket = map.get(gKey);
+      bucket.items.push(row);
+      if (row.rowType === 'paired') bucket.pairedCount += 1;
+      else if (row.rowType === 'teacher_only') bucket.teacherOnlyCount += 1;
+      else if (row.rowType === 'vehicle_only') bucket.vehicleOnlyCount += 1;
+      if (row.license_plate) {
+        const cls = normalizeVehicleClass(row.vehicle_class || 'B2');
+        if (cls) bucket.classes.add(cls);
+      }
+    }
+    return Array.from(map.values())
+      .map((b) => ({ ...b, classList: Array.from(b.classes).sort() }))
+      .sort((a, b) => String(a.group_name || '').localeCompare(String(b.group_name || ''), 'vi'));
+  }, [filteredTeachers]);
+
+  const toggleTeacherGroup = (groupId) => {
+    const key = String(groupId);
+    setExpandedTeacherGroupIds((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const expandAllTeacherGroups = () => {
+    const next = {};
+    for (const g of groupedTeacherVehicleByGroup) next[String(g.group_id)] = true;
+    setExpandedTeacherGroupIds(next);
+  };
+
+  const collapseAllTeacherGroups = () => {
+    setExpandedTeacherGroupIds({});
+  };
 
   const filteredGroups = useMemo(() => {
     if (!Array.isArray(groups)) return [];
@@ -1556,11 +1612,29 @@ export default function AdminDataManagerTab({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-bold text-slate-800 text-sm">
-                    Danh Sách Giáo Viên & Xe Đào Tạo
+                    Danh Sách Giáo Viên &amp; Xe Theo Từng Nhóm
                   </span>
                   <span className="px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 text-xs font-bold">
-                    {filteredTeachers.length} / {teacherVehicleCounts.all} mục
+                    {groupedTeacherVehicleByGroup.length} nhóm • {filteredTeachers.length} / {teacherVehicleCounts.all} mục
                   </span>
+                  {groupedTeacherVehicleByGroup.length > 0 && (
+                    <div className="flex items-center gap-1 ml-1">
+                      <button
+                        type="button"
+                        onClick={expandAllTeacherGroups}
+                        className="px-2 py-1 text-[11px] font-bold bg-white hover:bg-blue-50 text-blue-700 border border-slate-300 rounded-md cursor-pointer transition"
+                      >
+                        Mở tất cả
+                      </button>
+                      <button
+                        type="button"
+                        onClick={collapseAllTeacherGroups}
+                        className="px-2 py-1 text-[11px] font-bold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-md cursor-pointer transition"
+                      >
+                        Thu gọn tất cả
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="relative w-full sm:w-80">
@@ -1584,184 +1658,308 @@ export default function AdminDataManagerTab({
                 </div>
               </div>
 
-              {/* Bộ lọc nhanh theo loại bản ghi */}
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap">
-                {[
-                  { id: 'all', label: `Tất cả (${teacherVehicleCounts.all})` },
-                  { id: 'paired', label: `Đủ cặp GV + Xe (${teacherVehicleCounts.paired})` },
-                  {
-                    id: 'teacher_only',
-                    label: `👤 Dư GV — Chưa có xe (${teacherVehicleCounts.teacherOnly})`,
-                  },
-                  {
-                    id: 'vehicle_only',
-                    label: `🚗 Dư Xe — Chưa gắn GV (${teacherVehicleCounts.vehicleOnly})`,
-                  },
-                ].map((f) => (
+              {/* Bộ lọc nhanh theo loại bản ghi + Hạng xe + HKD */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap">
+                  {[
+                    { id: 'all', label: `Tất cả (${teacherVehicleCounts.all})` },
+                    { id: 'paired', label: `Đủ cặp (${teacherVehicleCounts.paired})` },
+                    { id: 'teacher_only', label: `👤 Dư GV (${teacherVehicleCounts.teacherOnly})` },
+                    { id: 'vehicle_only', label: `🚗 Xe lẻ (${teacherVehicleCounts.vehicleOnly})` },
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setTeacherTypeFilter(f.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 whitespace-nowrap transition cursor-pointer ${
+                        teacherTypeFilter === f.id
+                          ? 'bg-slate-900 text-white shadow-2xs'
+                          : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="h-4 w-px bg-slate-300 hidden sm:block" />
+
+                <div className="flex items-center gap-1 flex-wrap">
+                  <span className="text-[11px] font-bold text-slate-500 mr-0.5">Hạng xe:</span>
+                  {[
+                    { id: 'ALL', label: 'Tất cả' },
+                    { id: 'B1', label: 'B1' },
+                    { id: 'B2', label: 'B2' },
+                    { id: 'C1', label: 'C1' },
+                    { id: 'C', label: 'C' },
+                  ].map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setTeacherClassFilter(c.id)}
+                      className={`px-2 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                        teacherClassFilter === c.id
+                          ? 'bg-blue-700 text-white shadow-2xs'
+                          : 'bg-white text-slate-600 border border-slate-200 hover:bg-blue-50'
+                      }`}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+
+                <select
+                  value={teacherHkdFilter}
+                  onChange={(e) => setTeacherHkdFilter(e.target.value)}
+                  className="px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-[11px] font-bold text-slate-700 outline-none"
+                >
+                  <option value="ALL">HKD: Tất cả</option>
+                  <option value="HAS_HKD">HKD: Đã có HKD</option>
+                  <option value="NO_HKD">HKD: Chưa có HKD</option>
+                </select>
+
+                {(teacherTypeFilter !== 'all' ||
+                  teacherClassFilter !== 'ALL' ||
+                  teacherHkdFilter !== 'ALL' ||
+                  teacherSearch.trim() !== '') && (
                   <button
-                    key={f.id}
                     type="button"
-                    onClick={() => setTeacherTypeFilter(f.id)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 whitespace-nowrap transition cursor-pointer ${
-                      teacherTypeFilter === f.id
-                        ? 'bg-slate-900 text-white shadow-2xs'
-                        : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
-                    }`}
+                    onClick={() => {
+                      setTeacherTypeFilter('all');
+                      setTeacherClassFilter('ALL');
+                      setTeacherHkdFilter('ALL');
+                      setTeacherSearch('');
+                    }}
+                    className="px-2 py-1 text-[11px] font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-md cursor-pointer"
                   >
-                    {f.label}
+                    ✕ Xóa lọc
                   </button>
-                ))}
+                )}
               </div>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
-                    <th className="p-3">ID</th>
-                    <th className="p-3">Họ Tên Giáo Viên</th>
-                    <th className="p-3">SĐT</th>
-                    <th className="p-3">Nhóm Giáo Viên</th>
-                    <th className="p-3">Biển Số Xe</th>
-                    <th className="p-3">Hạng</th>
-                    <th className="p-3">Định Mức</th>
-                    <th className="p-3">Hộ Kinh Doanh</th>
-                    <th className="p-3 text-right">Sửa / Xóa</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {filteredTeachers.length === 0 ? (
-                    <tr>
-                      <td colSpan={9} className="p-8 text-center text-slate-400 font-medium">
-                        {teacherSearch
-                          ? `Không tìm thấy giáo viên hay xe nào khớp với "${teacherSearch}"`
-                          : 'Chưa có dữ liệu giáo viên & xe nào trong phân loại này'}
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredTeachers.map((row) => (
-                      <tr
-                        key={row.rowKey}
-                        className={
-                          row.rowType === 'vehicle_only'
-                            ? 'bg-purple-50/40 hover:bg-purple-50/80'
-                            : row.rowType === 'teacher_only'
-                            ? 'bg-indigo-50/35 hover:bg-indigo-50/75'
-                            : 'hover:bg-slate-50'
-                        }
+            <div className="p-2.5 sm:p-4 space-y-2 bg-slate-50/50">
+              {groupedTeacherVehicleByGroup.length === 0 ? (
+                <div className="p-8 text-center text-slate-400 font-medium text-xs bg-white rounded-xl border border-dashed border-slate-300">
+                  Không tìm thấy giáo viên hay xe nào khớp với bộ lọc hiện tại.
+                </div>
+              ) : (
+                groupedTeacherVehicleByGroup.map((grp) => {
+                  const isExpanded =
+                    Boolean(teacherSearch.trim()) ||
+                    Boolean(expandedTeacherGroupIds[String(grp.group_id)]);
+                  return (
+                    <div
+                      key={grp.group_id}
+                      className={`rounded-xl border transition bg-white ${
+                        isExpanded
+                          ? 'border-blue-300 shadow-sm ring-1 ring-blue-100'
+                          : 'border-slate-200 hover:border-blue-300'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleTeacherGroup(grp.group_id)}
+                        className={`w-full px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-left transition cursor-pointer rounded-t-xl ${
+                          isExpanded
+                            ? 'bg-blue-50/75 border-b border-blue-200'
+                            : 'bg-white hover:bg-slate-50 rounded-b-xl'
+                        }`}
                       >
-                        <td className="p-3 font-bold whitespace-nowrap">
-                          {row.rowType === 'vehicle_only' ? `Xe #${row.id}` : `#${row.id}`}
-                        </td>
-                        <td className="p-3 font-bold text-slate-900 whitespace-nowrap">
-                          {row.rowType === 'vehicle_only' ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-purple-100 text-purple-900 border border-purple-300 rounded-full text-[11px] font-bold">
-                              🚗 Xe lẻ (Dư xe — Chưa gắn GV)
-                            </span>
-                          ) : (
-                            highlightMatch(row.full_name, teacherSearch)
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={`p-1 rounded-lg shrink-0 ${
+                              isExpanded
+                                ? 'bg-blue-700 text-white'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="w-4 h-4" />
+                            ) : (
+                              <ChevronRight className="w-4 h-4" />
+                            )}
+                          </span>
+                          <span className="font-extrabold text-xs sm:text-sm text-slate-900 truncate">
+                            {highlightMatch(grp.group_name, teacherSearch)}
+                          </span>
+                          {grp.classList.length > 0 && (
+                            <div className="hidden md:flex items-center gap-1">
+                              {grp.classList.map((cls) => (
+                                <span
+                                  key={cls}
+                                  className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-bold text-[10px]"
+                                >
+                                  {cls}
+                                </span>
+                              ))}
+                            </div>
                           )}
-                        </td>
-                        <td className="p-3 text-slate-600 whitespace-nowrap">
-                          {row.phone ? highlightMatch(row.phone, teacherSearch) : '-'}
-                        </td>
-                        <td className="p-3">
-                          {highlightMatch(row.group_name, teacherSearch)}
-                        </td>
-                        <td className="p-3 whitespace-nowrap">
-                          {row.license_plate ? (
-                            <span className="inline-block whitespace-nowrap px-2.5 py-0.5 bg-amber-300 font-bold rounded border border-slate-800">
-                              {highlightMatch(row.license_plate, teacherSearch)}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-indigo-100 text-indigo-900 border border-indigo-300 rounded-full text-[11px] font-bold">
-                              👤 Chưa có xe riêng (Dư GV)
-                            </span>
-                          )}
-                        </td>
-                        <td className="p-3 font-semibold">
-                          {row.license_plate ? row.vehicle_class || 'B2' : '-'}
-                        </td>
-                        <td className="p-3 font-bold">{row.max_quota || 5} HV</td>
-                        <td className="p-3 whitespace-nowrap">
-                          {row.rowType === 'vehicle_only' ? (
-                            <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded font-semibold">
-                              Theo nhóm ({row.has_business_household ? 'Có HKD' : 'Chưa HKD'})
-                            </span>
-                          ) : row.has_business_household ? (
-                            <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold">
-                              Đã có HKD
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 bg-amber-100 text-amber-900 rounded font-bold">
-                              Chưa có HKD
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 pl-8 sm:pl-0 shrink-0">
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 font-bold text-[11px] whitespace-nowrap">
+                            {grp.pairedCount} đủ cặp
+                          </span>
+                          {grp.teacherOnlyCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900 font-bold text-[11px] whitespace-nowrap">
+                              {grp.teacherOnlyCount} dư GV
                             </span>
                           )}
-                        </td>
-                        <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
-                          {row.rowType === 'vehicle_only' ? (
-                            <>
-                              <button
-                                onClick={() => {
-                                  setTeacherForm({
-                                    id: row.id,
-                                    editingType: 'spare_vehicle',
-                                    group_id: row.group_id,
-                                    full_name: '',
-                                    phone: '',
-                                    has_business_household: row.has_business_household,
-                                    license_plate: row.license_plate,
-                                    vehicle_class: row.vehicle_class || 'B2',
-                                    max_quota: row.max_quota || 5,
-                                  });
-                                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                                }}
-                                className="px-2.5 py-1 bg-purple-100 hover:bg-purple-200 text-purple-900 font-bold rounded cursor-pointer"
-                              >
-                                Sửa / Gắn GV
-                              </button>
-                              <button
-                                onClick={() => handleDeleteSpareVehicle(row.id, row.license_plate)}
-                                className="px-2.5 py-1 bg-red-100 hover:bg-red-200 text-red-700 font-bold rounded cursor-pointer"
-                              >
-                                Xóa
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <button
-                                onClick={() => {
-                                  setTeacherForm({
-                                    id: row.id,
-                                    editingType: 'teacher',
-                                    group_id: row.group_id,
-                                    full_name: row.full_name,
-                                    phone: row.phone || '',
-                                    has_business_household: row.has_business_household,
-                                    license_plate: row.license_plate || '',
-                                    vehicle_class: row.vehicle_class || 'B2',
-                                    max_quota: row.max_quota || 5,
-                                  });
-                                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                                }}
-                                className="px-2.5 py-1 bg-blue-100 hover:bg-blue-200 text-blue-800 font-bold rounded cursor-pointer"
-                              >
-                                Sửa
-                              </button>
-                              <button
-                                onClick={() => handleDeleteTeacher(row.id, row.full_name)}
-                                className="px-2.5 py-1 bg-red-100 hover:bg-red-200 text-red-700 font-bold rounded cursor-pointer"
-                              >
-                                Xóa
-                              </button>
-                            </>
+                          {grp.vehicleOnlyCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 font-bold text-[11px] whitespace-nowrap">
+                              {grp.vehicleOnlyCount} xe lẻ
+                            </span>
                           )}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                          <span className="text-[11px] font-bold text-blue-700 ml-1 whitespace-nowrap">
+                            {isExpanded ? 'Thu gọn ▴' : 'Xem chi tiết ▾'}
+                          </span>
+                        </div>
+                      </button>
+
+                      {isExpanded && (
+                        <div className="overflow-x-auto rounded-b-xl">
+                          <table className="w-full text-xs text-left border-collapse">
+                            <thead>
+                              <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                                <th className="p-2.5 whitespace-nowrap">ID</th>
+                                <th className="p-2.5">Họ Tên Giáo Viên</th>
+                                <th className="p-2.5 whitespace-nowrap">SĐT</th>
+                                <th className="p-2.5 whitespace-nowrap">Biển Số Xe</th>
+                                <th className="p-2.5 whitespace-nowrap">Hạng</th>
+                                <th className="p-2.5 whitespace-nowrap">Định Mức</th>
+                                <th className="p-2.5 whitespace-nowrap">Hộ Kinh Doanh</th>
+                                <th className="p-2.5 text-right whitespace-nowrap">Sửa / Xóa</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200">
+                              {grp.items.map((row) => (
+                                <tr
+                                  key={row.rowKey}
+                                  className={
+                                    row.rowType === 'vehicle_only'
+                                      ? 'bg-purple-50/40 hover:bg-purple-50/80'
+                                      : row.rowType === 'teacher_only'
+                                      ? 'bg-indigo-50/35 hover:bg-indigo-50/75'
+                                      : 'hover:bg-slate-50'
+                                  }
+                                >
+                                  <td className="p-2.5 font-bold whitespace-nowrap">
+                                    {row.rowType === 'vehicle_only' ? `Xe #${row.id}` : `#${row.id}`}
+                                  </td>
+                                  <td className="p-2.5 font-bold text-slate-900 whitespace-nowrap">
+                                    {row.rowType === 'vehicle_only' ? (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-purple-100 text-purple-900 border border-purple-300 rounded-full text-[11px] font-bold">
+                                        🚗 Xe lẻ (Dư xe — Chưa gắn GV)
+                                      </span>
+                                    ) : (
+                                      highlightMatch(row.full_name, teacherSearch)
+                                    )}
+                                  </td>
+                                  <td className="p-2.5 text-slate-600 whitespace-nowrap">
+                                    {row.phone ? highlightMatch(row.phone, teacherSearch) : '-'}
+                                  </td>
+                                  <td className="p-2.5 whitespace-nowrap">
+                                    {row.license_plate ? (
+                                      <span className="inline-block whitespace-nowrap px-2.5 py-0.5 bg-amber-300 font-bold rounded border border-slate-800">
+                                        {highlightMatch(row.license_plate, teacherSearch)}
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-indigo-100 text-indigo-900 border border-indigo-300 rounded-full text-[11px] font-bold">
+                                        👤 Chưa có xe riêng
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="p-2.5 font-semibold whitespace-nowrap">
+                                    {row.license_plate ? row.vehicle_class || 'B2' : '-'}
+                                  </td>
+                                  <td className="p-2.5 font-bold whitespace-nowrap">
+                                    {row.max_quota || 5} HV
+                                  </td>
+                                  <td className="p-2.5 whitespace-nowrap">
+                                    {row.rowType === 'vehicle_only' ? (
+                                      <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded font-semibold">
+                                        Theo nhóm ({row.has_business_household ? 'Có HKD' : 'Chưa HKD'})
+                                      </span>
+                                    ) : row.has_business_household ? (
+                                      <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold">
+                                        Đã có HKD
+                                      </span>
+                                    ) : (
+                                      <span className="px-2 py-0.5 bg-amber-100 text-amber-900 rounded font-bold">
+                                        Chưa có HKD
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="p-2.5 text-right space-x-1.5 whitespace-nowrap">
+                                    {row.rowType === 'vehicle_only' ? (
+                                      <>
+                                        <button
+                                          onClick={() => {
+                                            setTeacherForm({
+                                              id: row.id,
+                                              editingType: 'spare_vehicle',
+                                              group_id: row.group_id,
+                                              full_name: '',
+                                              phone: '',
+                                              has_business_household: row.has_business_household,
+                                              license_plate: row.license_plate,
+                                              vehicle_class: row.vehicle_class || 'B2',
+                                              max_quota: row.max_quota || 5,
+                                            });
+                                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                                          }}
+                                          className="px-2.5 py-1 bg-purple-100 hover:bg-purple-200 text-purple-900 font-bold rounded cursor-pointer"
+                                        >
+                                          Sửa / Gắn GV
+                                        </button>
+                                        <button
+                                          onClick={() => handleDeleteSpareVehicle(row.id, row.license_plate)}
+                                          className="px-2.5 py-1 bg-red-100 hover:bg-red-200 text-red-700 font-bold rounded cursor-pointer"
+                                        >
+                                          Xóa
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <button
+                                          onClick={() => {
+                                            setTeacherForm({
+                                              id: row.id,
+                                              editingType: 'teacher',
+                                              group_id: row.group_id,
+                                              full_name: row.full_name,
+                                              phone: row.phone || '',
+                                              has_business_household: row.has_business_household,
+                                              license_plate: row.license_plate || '',
+                                              vehicle_class: row.vehicle_class || 'B2',
+                                              max_quota: row.max_quota || 5,
+                                            });
+                                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                                          }}
+                                          className="px-2.5 py-1 bg-blue-100 hover:bg-blue-200 text-blue-800 font-bold rounded cursor-pointer"
+                                        >
+                                          Sửa
+                                        </button>
+                                        <button
+                                          onClick={() => handleDeleteTeacher(row.id, row.full_name)}
+                                          className="px-2.5 py-1 bg-red-100 hover:bg-red-200 text-red-700 font-bold rounded cursor-pointer"
+                                        >
+                                          Xóa
+                                        </button>
+                                      </>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>
