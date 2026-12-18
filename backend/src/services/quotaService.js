@@ -87,25 +87,44 @@ function calculateTeacherQuotaStatus(teacher, allocations, referenceDateStr) {
   const refDate = toISODate(referenceDateStr) || dayjs().format('YYYY-MM-DD');
   const refDay = dayjs(refDate);
   const maxQuota = Number(teacher.max_quota) || 5;
+  const EXTENDED_MAX_QUOTA = 8;
+
+  // Tính tổng HV gộp theo từng ngày khai giảng (để trường hợp chia 2 nhóm 4 + 4 = 8 HV trong cùng khóa tự chuyển chu kỳ 11 tuần = 77 ngày)
+  const dateTotals = new Map();
+  for (const a of allocations || []) {
+    const openIso = toISODate(a.opening_date);
+    dateTotals.set(openIso, (dateTotals.get(openIso) || 0) + Number(a.student_count || 0));
+  }
 
   // Chuẩn hóa danh sách các đợt đã lên khóa và tính khoảng cách ngày so với refDate
+  // Quy tắc: <= 5 HV -> chu kỳ quay đầu 6 tuần (42 ngày); > 5 HV (tối đa 8 HV, hạn chế) -> chu kỳ quay đầu 11 tuần (77 ngày)
   const normalizedAllocs = (allocations || [])
     .map((a) => {
       const openIso = toISODate(a.opening_date);
+      const count = Number(a.student_count || 0);
+      const totalOnOpenDate = dateTotals.get(openIso) || count;
+      const rawTurnaround = toISODate(a.turnaround_date);
+      const rawCycleDays =
+        rawTurnaround && openIso ? dayjs(rawTurnaround).diff(dayjs(openIso), 'day') : 0;
+      const isExtended11W = totalOnOpenDate > maxQuota || rawCycleDays >= 77;
+      const cycleDays = isExtended11W ? 77 : 42;
       const diffDays = refDay.diff(dayjs(openIso), 'day'); // > 0 nếu khóa ở quá khứ, < 0 nếu khóa ở tương lai
       return {
         ...a,
         opening_date: openIso,
+        cycle_days: cycleDays,
+        is_extended_11w: isExtended11W,
         next_eligible_date: toISODate(a.next_eligible_date) || addDays(openIso, 21),
-        turnaround_date: toISODate(a.turnaround_date) || addDays(openIso, 42),
+        turnaround_date: rawTurnaround || addDays(openIso, cycleDays),
         diff_days: diffDays,
         abs_diff_days: Math.abs(diffDays),
       };
     })
     .sort((a, b) => a.opening_date.localeCompare(b.opening_date));
 
-  // Tất cả các đợt lên khóa nằm trong phạm vi CHƯA ĐỦ 6 TUẦN (< 42 ngày) tính từ ngày đang xét refDate (cả trước và sau refDate)
-  const activeAllocations = normalizedAllocs.filter((a) => a.abs_diff_days < 42);
+  // Tất cả các đợt lên khóa còn hiệu lực trong chu kỳ của chính nó (< 42 ngày với <=5 HV, hoặc < 77 ngày với >5..8 HV)
+  const activeAllocations = normalizedAllocs.filter((a) => a.abs_diff_days < a.cycle_days);
+  const hasExtended11W = activeAllocations.some((a) => a.is_extended_11w);
 
   const usedQuota = activeAllocations.reduce(
     (sum, item) => sum + Number(item.student_count || 0),
@@ -139,26 +158,36 @@ function calculateTeacherQuotaStatus(teacher, allocations, referenceDateStr) {
   // Nếu đã lên đủ 5 học viên (remainingQuota === 0) thì không có mốc +3 tuần mà bắt buộc quay đầu là 6 tuần (+42 ngày).
   const nextEligibleDate =
     lastAllocation && remainingQuota > 0 ? addDays(lastAllocation.opening_date, 21) : null;
-  const earliestTurnaroundDate = firstAllocation ? addDays(firstAllocation.opening_date, 42) : null;
-  const latestTurnaroundDate = lastAllocation ? addDays(lastAllocation.opening_date, 42) : null;
+  const earliestTurnaroundDate = firstAllocation
+    ? addDays(firstAllocation.opening_date, firstAllocation.cycle_days || 42)
+    : null;
+  const latestTurnaroundDate =
+    activeAllocations.length > 0
+      ? activeAllocations
+          .map((a) => addDays(a.opening_date, a.cycle_days || 42))
+          .sort()
+          .slice(-1)[0]
+      : null;
 
   let canEnroll = true;
   let statusCode = 'READY_FULL';
   let statusMessage = `Sẵn sàng khai giảng tối đa ${maxQuota} học viên (1 xe - 1 GV).`;
 
   if (activeAllocations.length > 0) {
-    // Trường hợp 1: Đã lên đủ định mức (5/5 HV) hoặc đã có từ 2 ngày khai giảng KHÁC nhau trong chu kỳ 6 tuần -> BẮT BUỘC CHỜ ĐỦ 6 TUẦN!
-    if (remainingQuota === 0 || distinctOtherDates.length >= 2) {
+    // Trường hợp 1: Đã lên đủ định mức (5/5 HV), hoặc lên >5..8 HV (chu kỳ 11 tuần), hoặc đã có từ 2 ngày khai giảng KHÁC nhau -> BẮT BUỘC CHỜ ĐỦ CHU KỲ!
+    if (remainingQuota === 0 || hasExtended11W || distinctOtherDates.length >= 2) {
       canEnroll = false;
-      statusCode = 'FULL_WAIT_6_WEEKS';
+      statusCode = hasExtended11W ? 'FULL_WAIT_11_WEEKS' : 'FULL_WAIT_6_WEEKS';
+      const waitWeeksLabel = hasExtended11W ? '11 tuần (77 ngày)' : '6 tuần (42 ngày)';
+      const waitWeeksShort = hasExtended11W ? '11 tuần' : '6 tuần';
       const conflictDates = activeAllocations
         .map((a) => `${formatDateVN(a.opening_date)} (${a.student_count} HV)`)
         .join(', ');
 
       if (closestAllocation && closestAllocation.diff_days < 0) {
-        statusMessage = `Không thể lên khóa vì chưa đủ 6 tuần! Đã có lịch lên khóa ngày ${conflictDates} (cách ngày ${formatDateVN(refDate)} chỉ ${closestAllocation.abs_diff_days} ngày < 6 tuần). Phải cách nhau đủ 6 tuần (42 ngày).`;
+        statusMessage = `Không thể lên khóa vì chưa đủ ${waitWeeksShort}! Đã có lịch lên khóa ngày ${conflictDates} (cách ngày ${formatDateVN(refDate)} chỉ ${closestAllocation.abs_diff_days} ngày < ${waitWeeksShort}). Phải cách nhau đủ ${waitWeeksLabel}.`;
       } else {
-        statusMessage = `Không thể lên khóa vì chưa đủ 6 tuần! Đã lên ${usedQuota}/${maxQuota} HV vào ngày ${conflictDates}. Phải chờ đủ 6 tuần (đến ngày ${formatDateVN(latestTurnaroundDate)}) mới được quay đầu khai giảng lại.`;
+        statusMessage = `Không thể lên khóa vì chưa đủ ${waitWeeksShort}! Đã lên ${usedQuota}/${maxQuota} HV vào ngày ${conflictDates}. Phải chờ đủ ${waitWeeksShort} (đến ngày ${formatDateVN(latestTurnaroundDate)}) mới được quay đầu khai giảng lại.`;
       }
     } else if (otherDateAllocations.length === 0 && sameDateAllocations.length > 0) {
       // Trường hợp 2: Mới lên 1 phần (VD 3/5 HV) TRONG CHÍNH NGÀY/KHÓA refDate -> CHO PHÉP nhóm khác mượn ghép hoặc lên thêm tối đa phần còn lại (VD 2 HV) miễn tổng <= 5 HV!
@@ -217,6 +246,7 @@ function calculateTeacherQuotaStatus(teacher, allocations, referenceDateStr) {
  */
 function validateAllocationRequest({ teacher, allocations, courseOpeningDate, requestedStudents }) {
   const count = Number(requestedStudents);
+  const EXTENDED_MAX_QUOTA = 8;
   if (!Number.isInteger(count) || count < 1) {
     return {
       valid: false,
@@ -235,6 +265,37 @@ function validateAllocationRequest({ teacher, allocations, courseOpeningDate, re
     };
   }
 
+  // Trường hợp ngoại lệ (hạn chế): Cho phép tổng lên > 5 HV tối đa 8 HV/xe trong cùng 1 khóa/ngày (kể cả 1 dòng 8 HV hoặc chia 2 nhóm 4+4=8 HV) -> quay đầu 11 tuần (77 ngày)
+  const totalIfAdded = quotaStatus.used_quota + count;
+  const hasOtherDateInCycle = (quotaStatus.active_allocations || []).some(
+    (a) => a.opening_date !== normalizedCourseDate
+  );
+
+  if (totalIfAdded > quotaStatus.max_quota) {
+    if (hasOtherDateInCycle) {
+      return {
+        valid: false,
+        error: `Vượt quá số lượng còn lại trong chu kỳ 6 tuần! "${teacher.full_name}" hiện chỉ còn lại tối đa ${quotaStatus.remaining_quota} học viên được phép khai giảng (định mức ${quotaStatus.max_quota} HV, đã lên ${quotaStatus.used_quota} HV trong vòng 6 tuần).`,
+        quotaStatus,
+      };
+    }
+    if (totalIfAdded > EXTENDED_MAX_QUOTA) {
+      return {
+        valid: false,
+        error: `Vượt quá giới hạn tối đa ${EXTENDED_MAX_QUOTA} HV/xe! "${teacher.full_name}" đã lên ${quotaStatus.used_quota} HV, thêm ${count} HV thành ${totalIfAdded} HV > ${EXTENDED_MAX_QUOTA} HV.`,
+        quotaStatus,
+      };
+    }
+    return {
+      valid: true,
+      is_extended_11w: true,
+      next_eligible_date: addDays(normalizedCourseDate, 21),
+      turnaround_date: addDays(normalizedCourseDate, 77),
+      extended_warning_message: `Cảnh báo (Hạn chế): Tổng khóa này là ${totalIfAdded} HV (vượt định mức chuẩn ${quotaStatus.max_quota} HV/xe). Giáo viên "${teacher.full_name}" và xe sẽ bị khóa quay đầu sau 11 tuần (77 ngày, đến ${formatDateVN(addDays(normalizedCourseDate, 77))}) thay vì 6 tuần!`,
+      quotaStatus,
+    };
+  }
+
   if (count > quotaStatus.remaining_quota) {
     return {
       valid: false,
@@ -245,6 +306,7 @@ function validateAllocationRequest({ teacher, allocations, courseOpeningDate, re
 
   return {
     valid: true,
+    is_extended_11w: false,
     next_eligible_date: addDays(normalizedCourseDate, 21),
     turnaround_date: addDays(normalizedCourseDate, 42),
     quotaStatus,

@@ -22,6 +22,7 @@ import { api } from '../api/client';
 import { downloadTableSampleExcel, parseExcelFileToRows } from './ExcelImportBox';
 import ResetPasswordModal from './ResetPasswordModal';
 import AdminOverviewDashboard from './AdminOverviewDashboard';
+import SearchableSelect from './SearchableSelect';
 import { formatDateVN, toISODate, detectCourseClass } from '../utils/dateFormat';
 
 function highlightMatch(text, query) {
@@ -299,12 +300,18 @@ export default function AdminDataManagerTab({
           items: [],
           totalStudents: 0,
           borrowedCount: 0,
+          pendingUpdateCount: 0,
           groupNames: new Set(),
         });
       }
       const bucket = map.get(key);
       bucket.items.push(a);
       bucket.totalStudents += Number(a.student_count || 0);
+      const isPending =
+        String(a.borrow_note || '').includes('Chờ cập nhật') ||
+        String(a.license_plate || '').toLowerCase().includes('chờ cập nhật') ||
+        String(a.teacher_name || '').toLowerCase().includes('chờ cập nhật');
+      if (isPending) bucket.pendingUpdateCount += 1;
       if (a.is_borrowed || a.borrow_note) bucket.borrowedCount += 1;
       if (a.group_name) bucket.groupNames.add(a.group_name);
     }
@@ -624,10 +631,43 @@ export default function AdminDataManagerTab({
         return;
       }
 
-      // 2. Đang chỉnh sửa một Giáo viên (có thể gắn xe mới hoặc để trống biển số để tách thành GV không có xe)
+      // 2. Đang chỉnh sửa một Giáo viên:
+      // - Để trống Biển số -> tách thành GV không có xe (xe cũ về Xe lẻ của nhóm)
+      // - Để trống Tên GV (nhưng vẫn giữ Biển số) -> bỏ GV này, giữ lại Xe làm Xe lẻ của nhóm!
       if (teacherForm.id && teacherForm.editingType === 'teacher') {
-        if (!trimmedTeacher) {
-          setErrorMsg('Vui lòng nhập Họ tên giáo viên.');
+        if (!trimmedTeacher && !trimmedPlate) {
+          setErrorMsg('Vui lòng nhập ít nhất Họ tên giáo viên hoặc Biển số xe.');
+          return;
+        }
+        if (!trimmedTeacher && trimmedPlate) {
+          const currentTeacherObj = teachers.find((t) => Number(t.id) === Number(teacherForm.id));
+          if (
+            !window.confirm(
+              `Bạn muốn bỏ giáo viên "${currentTeacherObj?.full_name || '#' + teacherForm.id}" và chỉ giữ lại xe "${trimmedPlate}" làm Xe lẻ của nhóm?`
+            )
+          ) {
+            return;
+          }
+          if (currentTeacherObj?.vehicle?.id) {
+            await api.updateVehicle(currentTeacherObj.vehicle.id, {
+              group_id: targetGroupId,
+              teacher_id: null,
+              license_plate: trimmedPlate,
+              vehicle_class: teacherForm.vehicle_class || 'B2',
+              max_quota: Number(teacherForm.max_quota) || 5,
+            });
+          } else {
+            await api.createVehicle({
+              group_id: targetGroupId,
+              license_plate: trimmedPlate,
+              vehicle_class: teacherForm.vehicle_class || 'B2',
+              max_quota: Number(teacherForm.max_quota) || 5,
+            });
+          }
+          await api.deleteTeacher(teacherForm.id);
+          notify(`Đã bỏ giáo viên và giữ lại Xe lẻ "${trimmedPlate}" cho nhóm thành công!`);
+          resetTeacherForm(targetGroupId);
+          onRefreshAll();
           return;
         }
         await api.updateTeacher(teacherForm.id, {
@@ -1348,7 +1388,7 @@ export default function AdminDataManagerTab({
             )}
             {teacherForm.id && teacherForm.editingType === 'teacher' && (
               <div className="px-3.5 py-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950">
-                <strong>Mẹo chỉnh sửa:</strong> Bạn có thể để trống ô <strong>Biển Số Xe</strong> nếu giáo viên này chưa có xe riêng (hoặc muốn tách xe cũ về danh sách Xe lẻ của nhóm).
+                <strong>Mẹo chỉnh sửa:</strong> Bạn có thể để trống <strong>Biển Số Xe</strong> (tách xe về Xe lẻ, chỉ giữ GV) <strong>hoặc</strong> xóa trống <strong>Họ Tên Giáo Viên</strong> (bỏ GV này, chỉ giữ lại Xe lẻ cho nhóm).
               </div>
             )}
             {teacherForm.id && teacherForm.editingType === 'spare_vehicle' && (
@@ -1358,19 +1398,18 @@ export default function AdminDataManagerTab({
             )}
 
             <form onSubmit={handleSaveTeacher} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Nhóm Giáo Viên *</label>
-                <select
+                <SearchableSelect
                   value={teacherForm.group_id || groups[0]?.id || ''}
-                  onChange={(e) => setTeacherForm({ ...teacherForm, group_id: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
-                >
-                  {groups.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setTeacherForm({ ...teacherForm, group_id: val })}
+                  options={groups.map((g) => ({
+                    value: String(g.id),
+                    label: g.name,
+                  }))}
+                  placeholder="Chọn nhóm giáo viên..."
+                  searchPlaceholder="Gõ tên nhóm để tìm nhanh..."
+                />
               </div>
 
               {/* Các trường Giáo viên: ẩn khi thêm mới ở chế độ Chỉ Thêm Xe Lẻ */}
@@ -1380,19 +1419,20 @@ export default function AdminDataManagerTab({
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       {teacherForm.editingType === 'spare_vehicle'
                         ? 'Gắn Thêm Tên GV (Để trống nếu giữ Xe lẻ)'
+                        : teacherForm.editingType === 'teacher'
+                        ? 'Họ Tên GV (Xóa trống để chỉ giữ lại Xe)'
                         : 'Họ Tên Giáo Viên *'}
                     </label>
                     <input
                       type="text"
-                      required={
-                        teacherForm.editingType === 'teacher' ||
-                        (!teacherForm.id && teacherEntryMode !== 'VEHICLE_ONLY')
-                      }
+                      required={!teacherForm.id && teacherEntryMode !== 'VEHICLE_ONLY'}
                       value={teacherForm.full_name}
                       onChange={(e) => setTeacherForm({ ...teacherForm, full_name: e.target.value })}
                       placeholder={
                         teacherForm.editingType === 'spare_vehicle'
                           ? 'Trống = giữ xe lẻ; nhập tên để gắn GV...'
+                          : teacherForm.editingType === 'teacher'
+                          ? 'Xóa trống để bỏ GV, chỉ giữ lại Xe lẻ...'
                           : 'VD: Nguyễn Văn Hải...'
                       }
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
@@ -1938,15 +1978,30 @@ export default function AdminDataManagerTab({
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Trung Tâm Đào Tạo *</label>
-                <select
-                  value={courseForm.training_center || 'MAIN'}
-                  onChange={(e) => setCourseForm({ ...courseForm, training_center: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold bg-white"
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Cơ Sở Đào Tạo</label>
+                <label
+                  className={`flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer transition select-none text-xs font-bold ${
+                    courseForm.training_center === 'RENTED'
+                      ? 'bg-purple-50 border-purple-400 text-purple-900'
+                      : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+                  }`}
+                  title="Tích nếu là khóa thuê sân ngoài (250 HV); bỏ tích là khóa tại TT chính (1.000 HV)"
                 >
-                  <option value="MAIN">🏫 TT Chính (1.000 HV)</option>
-                  <option value="RENTED">🏢 TT Thuê ngoài (250 HV)</option>
-                </select>
+                  <input
+                    type="checkbox"
+                    checked={courseForm.training_center === 'RENTED'}
+                    onChange={(e) =>
+                      setCourseForm({
+                        ...courseForm,
+                        training_center: e.target.checked ? 'RENTED' : 'MAIN',
+                      })
+                    }
+                    className="w-3.5 h-3.5 rounded accent-purple-700 cursor-pointer shrink-0"
+                  />
+                  <span className="truncate">
+                    {courseForm.training_center === 'RENTED' ? '🏢 Thuê sân ngoài (250)' : 'Thuê sân ngoài?'}
+                  </span>
+                </label>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
@@ -2161,7 +2216,7 @@ export default function AdminDataManagerTab({
       {/* BẢNG 4: SỬA BẢN GHI LÊN KHÓA */}
       {subTab === 'allocations' && (
         <div className="space-y-4 min-w-0">
-          <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+          <div className="bg-white p-4 sm:p-6 rounded-xl shadow-sm border border-slate-200">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h3 className="text-sm font-bold text-slate-900">
                 {allocForm.id
@@ -2173,38 +2228,37 @@ export default function AdminDataManagerTab({
             <form onSubmit={handleSaveAllocation} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
               <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Khóa Khai Giảng *</label>
-                <select
+                <SearchableSelect
                   value={allocForm.course_id || courses[0]?.id || ''}
-                  onChange={(e) => setAllocForm({ ...allocForm, course_id: e.target.value })}
-                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white truncate"
-                >
-                  {courses.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {formatDateVN(c.opening_date)} — {c.course_name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setAllocForm({ ...allocForm, course_id: val })}
+                  options={courses.map((c) => ({
+                    value: String(c.id),
+                    label: `${formatDateVN(c.opening_date)} — ${c.course_name}`,
+                    searchText: `${c.course_name} ${formatDateVN(c.opening_date)}`,
+                  }))}
+                  placeholder="Chọn khóa khai giảng..."
+                  searchPlaceholder="Gõ tên khóa hoặc ngày (VD: 26068)..."
+                />
               </div>
               <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Nhóm Giáo Viên (Nhóm Lên Khóa) *</label>
-                <select
+                <SearchableSelect
                   value={allocForm.allocating_group_id || groups[0]?.id || ''}
-                  onChange={(e) => setAllocForm({ ...allocForm, allocating_group_id: e.target.value })}
-                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold bg-white truncate"
-                >
-                  {groups.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setAllocForm({ ...allocForm, allocating_group_id: val })}
+                  options={groups.map((g) => ({
+                    value: String(g.id),
+                    label: g.name,
+                  }))}
+                  className="font-semibold"
+                  placeholder="Chọn nhóm lên khóa..."
+                  searchPlaceholder="Gõ tên nhóm (VD: kim mai, tt)..."
+                />
               </div>
               <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Giáo Viên *</label>
-                <select
+                <SearchableSelect
                   value={allocForm.teacher_id || teachers[0]?.id || ''}
-                  onChange={(e) => {
-                    const nextTId = e.target.value;
+                  onChange={(nextTId) => {
                     const foundT = teachers.find((x) => Number(x.id) === Number(nextTId));
                     setAllocForm({
                       ...allocForm,
@@ -2212,28 +2266,31 @@ export default function AdminDataManagerTab({
                       vehicle_id: foundT?.vehicle?.id ? String(foundT.vehicle.id) : allocForm.vehicle_id,
                     });
                   }}
-                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white truncate"
-                >
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.full_name} ({t.group_name})
-                    </option>
-                  ))}
-                </select>
+                  options={teachers.map((t) => ({
+                    value: String(t.id),
+                    label: t.full_name,
+                    subLabel: `${t.group_name}${t.vehicle ? ` • Xe ${t.vehicle.license_plate}` : ''}`,
+                    searchText: `${t.full_name} ${t.group_name} ${t.vehicle?.license_plate || ''}`,
+                  }))}
+                  placeholder="Chọn giáo viên..."
+                  searchPlaceholder="Gõ tên giáo viên hoặc biển số..."
+                />
               </div>
               <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Xe Tập Lái *</label>
-                <select
+                <SearchableSelect
                   value={allocForm.vehicle_id || allVehiclesList[0]?.id || ''}
-                  onChange={(e) => setAllocForm({ ...allocForm, vehicle_id: e.target.value })}
-                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold bg-white truncate"
-                >
-                  {allVehiclesList.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.license_plate} ({v.vehicle_class}) — {v.group_name} [{v.owner_name}]
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setAllocForm({ ...allocForm, vehicle_id: val })}
+                  options={allVehiclesList.map((v) => ({
+                    value: String(v.id),
+                    label: `${v.license_plate} (${v.vehicle_class})`,
+                    subLabel: `${v.group_name} • ${v.owner_name}`,
+                    searchText: `${v.license_plate} ${v.vehicle_class} ${v.group_name} ${v.owner_name}`,
+                  }))}
+                  className="font-semibold"
+                  placeholder="Chọn xe tập lái..."
+                  searchPlaceholder="Gõ biển số (VD: 21543) hoặc tên GV..."
+                />
               </div>
               <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Số Học Viên Lên *</label>
@@ -2478,6 +2535,11 @@ export default function AdminDataManagerTab({
                           <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-200 font-extrabold text-[11px] whitespace-nowrap">
                             {courseGroup.totalStudents} HV
                           </span>
+                          {courseGroup.pendingUpdateCount > 0 && (
+                            <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-extrabold text-[11px] whitespace-nowrap">
+                              ⏳ {courseGroup.pendingUpdateCount} chờ cập nhật GV/Xe
+                            </span>
+                          )}
                           {courseGroup.borrowedCount > 0 && (
                             <span className="px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-200 font-bold text-[11px] whitespace-nowrap">
                               {courseGroup.borrowedCount} mượn GV/Xe
@@ -2521,11 +2583,18 @@ export default function AdminDataManagerTab({
                                   courseGroup.closing_date &&
                                   a.closing_date !== courseGroup.closing_date;
 
+                                const isPendingRow =
+                                  String(a.borrow_note || '').includes('Chờ cập nhật') ||
+                                  String(a.license_plate || '').toLowerCase().includes('chờ cập nhật') ||
+                                  String(a.teacher_name || '').toLowerCase().includes('chờ cập nhật');
+
                                 return (
                                   <tr
                                     key={a.id}
                                     className={
-                                      a.is_borrowed
+                                      isPendingRow
+                                        ? 'bg-amber-50/70 hover:bg-amber-50'
+                                        : a.is_borrowed
                                         ? 'bg-indigo-50/40 hover:bg-indigo-50/70'
                                         : 'hover:bg-slate-50'
                                     }
@@ -2569,6 +2638,11 @@ export default function AdminDataManagerTab({
                                     </td>
                                     <td className="py-2.5 px-2.5 font-bold text-emerald-700 whitespace-nowrap align-middle">
                                       <div>{a.student_count} HV</div>
+                                      {Number(a.combined_used_on_date ?? a.student_count) > (a.max_quota || 5) && (
+                                        <div className="text-[10px] font-bold text-amber-700">
+                                          ⚠️ Quay đầu 11T
+                                        </div>
+                                      )}
                                       {Number(a.combined_used_on_date || a.student_count) >
                                         Number(a.student_count) && (
                                         <div className="text-[10px] font-semibold text-indigo-700">
@@ -2587,6 +2661,15 @@ export default function AdminDataManagerTab({
                                             {a.remaining_on_date ??
                                               (a.max_quota || 5) - a.student_count}{' '}
                                             HV
+                                          </div>
+                                        </div>
+                                      ) : Number(a.combined_used_on_date ?? a.student_count) > (a.max_quota || 5) ? (
+                                        <div>
+                                          <div className="text-amber-800 font-bold text-[11px]">
+                                            Vượt {a.max_quota || 5} HV ({a.combined_used_on_date ?? a.student_count} HV)
+                                          </div>
+                                          <div className="text-[10px] text-amber-700 italic">
+                                            Chờ quay đầu 11T
                                           </div>
                                         </div>
                                       ) : (
@@ -2629,9 +2712,13 @@ export default function AdminDataManagerTab({
                                             });
                                             window.scrollTo({ top: 0, behavior: 'smooth' });
                                           }}
-                                          className="px-2 py-1 bg-blue-100 hover:bg-blue-200 text-blue-800 font-bold rounded cursor-pointer text-[11px]"
+                                          className={`px-2 py-1 font-bold rounded cursor-pointer text-[11px] ${
+                                            isPendingRow
+                                              ? 'bg-amber-500 hover:bg-amber-600 text-white'
+                                              : 'bg-blue-100 hover:bg-blue-200 text-blue-800'
+                                          }`}
                                         >
-                                          Sửa
+                                          {isPendingRow ? 'Cập nhật' : 'Sửa'}
                                         </button>
                                         <button
                                           onClick={() => handleDeleteAllocation(a.id)}

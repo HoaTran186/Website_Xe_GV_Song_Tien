@@ -67,6 +67,14 @@ function listTeachers(req, res) {
   }
 }
 
+function normalizeTeacherName(name) {
+  return String(name || '')
+    .normalize('NFC')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
 function createTeacher(req, res) {
   try {
     const db = getDb();
@@ -94,16 +102,51 @@ function createTeacher(req, res) {
       return res.status(404).json({ error: 'Nhóm giáo viên không tồn tại.' });
     }
 
+    // Kiểm tra trùng tên Giáo viên (chuẩn Unicode tiếng Việt, không phân biệt hoa/thường)
+    const normNewName = normalizeTeacherName(trimmedName);
+    const existingTeachers = db
+      .prepare(
+        `SELECT t.id, t.full_name, tg.name AS group_name, v.license_plate
+         FROM teachers t
+         JOIN teacher_groups tg ON tg.id = t.group_id
+         LEFT JOIN vehicles v ON v.teacher_id = t.id`
+      )
+      .all();
+    const dupTeacher = existingTeachers.find(
+      (t) => normalizeTeacherName(t.full_name) === normNewName
+    );
+    if (dupTeacher) {
+      return res.status(400).json({
+        error: `Giáo viên "${dupTeacher.full_name}" đã tồn tại trong hệ thống (Nhóm: ${dupTeacher.group_name}${
+          dupTeacher.license_plate ? ` • Xe: ${dupTeacher.license_plate}` : ' • Chưa có xe riêng'
+        }). Nếu là người khác trùng tên, vui lòng thêm ký hiệu phân biệt (VD: kèm mã nhóm).`,
+      });
+    }
+
     const plateTrimmed = String(license_plate || '').trim();
     const normPlate = normalizePlate(plateTrimmed);
 
     if (plateTrimmed) {
       const existingPlate = db
-        .prepare('SELECT id, license_plate, teacher_id FROM vehicles WHERE normalized_plate = ?')
+        .prepare(
+          `SELECT v.id, v.license_plate, v.teacher_id,
+                  t.full_name AS owner_name,
+                  tg.name AS group_name
+           FROM vehicles v
+           LEFT JOIN teachers t ON t.id = v.teacher_id
+           LEFT JOIN teacher_groups tg ON tg.id = COALESCE(v.group_id, t.group_id)
+           WHERE v.normalized_plate = ?`
+        )
         .get(normPlate);
-      if (existingPlate && existingPlate.teacher_id) {
+      if (existingPlate) {
         return res.status(400).json({
-          error: `Biển số xe "${plateTrimmed}" đã được gán cố định cho một giáo viên khác (${existingPlate.license_plate}). Nếu muốn mượn xe này khi lên khóa, bạn có thể để trống biển số xe cố định hoặc chọn mượn xe ở mục Lên Khóa.`,
+          error: `Biển số xe "${existingPlate.license_plate}" đã tồn tại trong hệ thống (Nhóm: ${
+            existingPlate.group_name || 'Chưa gán nhóm'
+          }${
+            existingPlate.owner_name
+              ? ` • GV: ${existingPlate.owner_name}`
+              : ' • Đang là xe lẻ chưa gắn GV'
+          }).`,
         });
       }
     }
@@ -185,6 +228,22 @@ function updateTeacher(req, res) {
     }
 
     const trimmedName = String(full_name ?? teacher.full_name).trim();
+    const normUpdatedName = normalizeTeacherName(trimmedName);
+    const dupTeacher = db
+      .prepare(
+        `SELECT t.id, t.full_name, tg.name AS group_name
+         FROM teachers t
+         JOIN teacher_groups tg ON tg.id = t.group_id
+         WHERE t.id != ?`
+      )
+      .all(Number(id))
+      .find((t) => normalizeTeacherName(t.full_name) === normUpdatedName);
+    if (dupTeacher) {
+      return res.status(400).json({
+        error: `Giáo viên "${dupTeacher.full_name}" đã tồn tại trong hệ thống (Nhóm: ${dupTeacher.group_name}). Vui lòng dùng tên có ký hiệu phân biệt.`,
+      });
+    }
+
     const nextGroupId = group_id !== undefined ? Number(group_id) : teacher.group_id;
     const nextHasHKD =
       has_business_household !== undefined

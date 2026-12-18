@@ -75,11 +75,19 @@ function createStandaloneVehicle(req, res) {
 
     const normPlate = normalizePlate(plateTrimmed);
     const existing = db
-      .prepare('SELECT * FROM vehicles WHERE normalized_plate = ?')
+      .prepare(
+        `SELECT v.id, v.license_plate, t.full_name AS owner_name, tg.name AS group_name
+         FROM vehicles v
+         LEFT JOIN teachers t ON t.id = v.teacher_id
+         LEFT JOIN teacher_groups tg ON tg.id = COALESCE(v.group_id, t.group_id)
+         WHERE v.normalized_plate = ?`
+      )
       .get(normPlate);
     if (existing) {
       return res.status(400).json({
-        error: `Biển số xe "${plateTrimmed}" đã tồn tại trong hệ thống.`,
+        error: `Biển số xe "${existing.license_plate}" đã tồn tại trong hệ thống (Nhóm: ${
+          existing.group_name || 'Chưa gán nhóm'
+        }${existing.owner_name ? ` • GV: ${existing.owner_name}` : ' • Xe lẻ'}).`,
       });
     }
 
@@ -128,11 +136,19 @@ function updateVehicle(req, res) {
 
     const nextNormPlate = normalizePlate(nextPlate);
     const conflict = db
-      .prepare('SELECT id, license_plate FROM vehicles WHERE normalized_plate = ? AND id != ?')
+      .prepare(
+        `SELECT v.id, v.license_plate, t.full_name AS owner_name, tg.name AS group_name
+         FROM vehicles v
+         LEFT JOIN teachers t ON t.id = v.teacher_id
+         LEFT JOIN teacher_groups tg ON tg.id = COALESCE(v.group_id, t.group_id)
+         WHERE v.normalized_plate = ? AND v.id != ?`
+      )
       .get(nextNormPlate, Number(id));
     if (conflict) {
       return res.status(400).json({
-        error: `Biển số xe "${nextPlate}" đã tồn tại trong hệ thống.`,
+        error: `Biển số xe "${conflict.license_plate}" đã tồn tại trong hệ thống (Nhóm: ${
+          conflict.group_name || 'Chưa gán nhóm'
+        }${conflict.owner_name ? ` • GV: ${conflict.owner_name}` : ' • Xe lẻ'}).`,
       });
     }
 

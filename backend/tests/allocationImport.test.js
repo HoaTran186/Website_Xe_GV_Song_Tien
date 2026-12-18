@@ -303,14 +303,14 @@ test('Cùng 1 khóa C1K26046: nhóm TT lên 3 HV và nhóm Quách Duy Lam mượ
       'Tên giáo viên': 'Lê Tuấn Anh',
       'Số học viên lên': 2,
     },
-    // Dòng 3 cố mượn thêm 1 HV nữa (3 + 2 + 1 = 6 > 5) -> phải bị chặn
+    // Dòng 3 cố mượn thêm 4 HV nữa (3 + 2 + 4 = 9 > 8) -> phải bị chặn
     {
       'Ngày khai giảng': '12/10/2026',
       'Tên khóa khai giảng': 'C1K26046',
       'Nhóm giáo viên': 'CGO2. NGUYỄN CÔNG MẪN',
       'Biển số xe': '63C-215.43',
       'Tên giáo viên': 'Lê Tuấn Anh',
-      'Số học viên lên': 1,
+      'Số học viên lên': 4,
     },
   ];
 
@@ -324,7 +324,7 @@ test('Cùng 1 khóa C1K26046: nhóm TT lên 3 HV và nhóm Quách Duy Lam mượ
 
   assert.equal(out.success, true);
   assert.equal(out.errors.length, 1);
-  assert.match(out.errors[0], /vượt định mức 5 HV/);
+  assert.match(out.errors[0], /vượt giới hạn tối đa 8 HV/);
 
   const saved = db
     .prepare(
@@ -426,4 +426,126 @@ test('Cùng 1 khóa C1K26046: nhóm TT lên 3 HV và nhóm Quách Duy Lam mượ
   assert.equal(searchRes.results[0].quota_status.turnaround_date, '2026-11-23');
   assert.equal(searchRes.results[0].opening_history[0].combined_used_on_date, 5);
   assert.equal(searchRes.results[0].opening_history[0].remaining_on_date, 0);
+});
+
+test('Nhập Excel có dòng "thuê xe TT" / "Thuê gv TT" được lưu thành bản ghi chờ cập nhật sau (không bị bỏ qua)', () => {
+  const db = getDb(':memory:');
+  resetDbForTesting(db);
+
+  db.prepare(`INSERT INTO teacher_groups (name, has_business_household) VALUES ('TT', 1)`).run();
+  db.prepare(`INSERT INTO teacher_groups (name, has_business_household) VALUES ('LTLDD. LÊ ĐÌNH DUY', 1)`).run();
+  db.prepare(`INSERT INTO teacher_groups (name, has_business_household) VALUES ('CGO1. NGUYỄN VŨ HOÀI TÂM', 1)`).run();
+  db.prepare(
+    `INSERT INTO opening_courses (course_name, opening_date, closing_date, training_center)
+     VALUES ('B.01K26063', '2026-11-23', '2027-01-23', 'MAIN')`
+  ).run();
+
+  const rows = [
+    {
+      'Ngày khai giảng': '23/11/2026',
+      'Tên khóa khai giảng': 'B.01K26063',
+      'Nhóm giáo viên': 'LTLDD. LÊ ĐÌNH DUY',
+      'Biển số xe': 'thuê xe TT',
+      'Tên giáo viên': 'Thuê gv TT',
+      'Số học viên lên': 2,
+    },
+    {
+      'Ngày khai giảng': '23/11/2026',
+      'Tên khóa khai giảng': 'B.01K26063',
+      'Nhóm giáo viên': 'CGO1. NGUYỄN VŨ HOÀI TÂM',
+      'Biển số xe': 'thuê xe TT',
+      'Tên giáo viên': 'Thuê gv TT',
+      'Số học viên lên': 4,
+    },
+  ];
+
+  let out;
+  importByTable(
+    { body: { table: 'allocations', rows } },
+    { status() { return this; }, json(d) { out = d; return this; } }
+  );
+
+  assert.equal(out.success, true);
+  assert.equal(out.errors.length, 0);
+  assert.equal(out.pending_update_count, 2);
+
+  const saved = db
+    .prepare(
+      `SELECT ag.name AS group_name, t.full_name, v.license_plate, ca.student_count, ca.is_borrowed, ca.borrow_note
+       FROM course_allocations ca
+       JOIN teacher_groups ag ON ag.id = ca.allocating_group_id
+       JOIN teachers t ON t.id = ca.teacher_id
+       JOIN vehicles v ON v.id = ca.vehicle_id
+       ORDER BY ca.id ASC`
+    )
+    .all();
+
+  assert.equal(saved.length, 2);
+  assert.equal(saved[0].group_name, 'LTLDD. LÊ ĐÌNH DUY');
+  assert.equal(saved[0].student_count, 2);
+  assert.equal(saved[0].is_borrowed, 1);
+  assert.match(saved[0].borrow_note, /Chờ cập nhật/);
+  assert.equal(saved[1].group_name, 'CGO1. NGUYỄN VŨ HOÀI TÂM');
+  assert.equal(saved[1].student_count, 4);
+});
+
+test('Chia 2 nhóm cùng khóa C1K26055 lên 4 + 4 = 8 HV trên 1 xe/GV -> lưu đủ 2 dòng và đồng bộ cả 2 dòng quay đầu sau 11 tuần (11/01/2027)', () => {
+  const db = getDb(':memory:');
+  resetDbForTesting(db);
+
+  const gToan = db
+    .prepare(`INSERT INTO teacher_groups (name, has_business_household) VALUES ('DTLHT. LÊ HỮU TOÀN', 1)`)
+    .run().lastInsertRowid;
+  const gQuyen = db
+    .prepare(`INSERT INTO teacher_groups (name, has_business_household) VALUES ('BTHDQ. HUỲNH ĐĂNG QUYỀN', 1)`)
+    .run().lastInsertRowid;
+
+  const tQuyen = db
+    .prepare(`INSERT INTO teachers (group_id, full_name, has_business_household) VALUES (?, 'Huỳnh Đăng Quyền', 1)`)
+    .run(gQuyen).lastInsertRowid;
+  db.prepare(
+    `INSERT INTO vehicles (group_id, teacher_id, license_plate, normalized_plate, vehicle_class, max_quota)
+     VALUES (?, ?, '64A-352.03', '64A35203', 'C1', 5)`
+  ).run(gQuyen, tQuyen);
+
+  db.prepare(
+    `INSERT INTO opening_courses (course_name, opening_date, closing_date, training_center)
+     VALUES ('C1K26055', '2026-10-26', '2027-01-10', 'MAIN')`
+  ).run();
+
+  const rows = [
+    {
+      'Ngày khai giảng': '26/10/2026',
+      'Tên khóa khai giảng': 'C1K26055',
+      'Nhóm giáo viên': 'DTLHT. LÊ HỮU TOÀN',
+      'Biển số xe': '64A-352.03',
+      'Tên giáo viên': 'Huỳnh Đăng Quyền',
+      'Số học viên lên': 4,
+    },
+    {
+      'Ngày khai giảng': '26/10/2026',
+      'Tên khóa khai giảng': 'C1K26055',
+      'Nhóm giáo viên': 'BTHDQ. HUỲNH ĐĂNG QUYỀN',
+      'Biển số xe': '64A-352.03',
+      'Tên giáo viên': 'Huỳnh Đăng Quyền',
+      'Số học viên lên': 4,
+    },
+  ];
+
+  let out;
+  importByTable(
+    { body: { table: 'allocations', rows } },
+    { status() { return this; }, json(d) { out = d; return this; } }
+  );
+
+  assert.equal(out.success, true);
+  assert.equal(out.errors.length, 0);
+
+  const saved = db
+    .prepare('SELECT student_count, turnaround_date FROM course_allocations ORDER BY id ASC')
+    .all();
+  assert.equal(saved.length, 2);
+  // Cả 2 dòng (4 HV + 4 HV = 8 HV) đều phải đồng bộ quay đầu sau 11 tuần = 77 ngày (26/10/2026 -> 11/01/2027)
+  assert.equal(saved[0].turnaround_date, '2027-01-11');
+  assert.equal(saved[1].turnaround_date, '2027-01-11');
 });

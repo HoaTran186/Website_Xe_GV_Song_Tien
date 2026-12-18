@@ -250,6 +250,7 @@ function createAllocation(req, res) {
       student_count,
       closing_date,
       confirm_without_business_household,
+      confirm_over_quota,
       notes,
     } = req.body;
 
@@ -405,7 +406,17 @@ function createAllocation(req, res) {
 
     const { quotaStatus } = teacherValidation;
 
-    // 3. Kiểm tra cảnh báo Hộ Kinh Doanh (của Giáo viên và của Nhóm đứng tên lên khóa)
+    // 3. Kiểm tra cảnh báo hạn chế khi lên > 5 HV (tối đa 8 HV -> quay đầu 11 tuần thay vì 6 tuần)
+    if (teacherValidation.is_extended_11w && !confirm_over_quota) {
+      return res.status(409).json({
+        requires_confirmation: true,
+        warning_type: 'EXTENDED_QUOTA_11_WEEKS',
+        message: teacherValidation.extended_warning_message,
+        quota_status: quotaStatus,
+      });
+    }
+
+    // 3.5. Kiểm tra cảnh báo Hộ Kinh Doanh (của Giáo viên và của Nhóm đứng tên lên khóa)
     if (quotaStatus.business_household_warning && !confirm_without_business_household) {
       return res.status(409).json({
         requires_confirmation: true,
@@ -792,8 +803,8 @@ function updateAllocation(req, res) {
       targetVehicleId,
       targetCount,
       targetClosingDate,
-      addDays(course.opening_date, 21),
-      addDays(course.opening_date, 42),
+      teacherCheck.next_eligible_date || addDays(course.opening_date, 21),
+      teacherCheck.turnaround_date || addDays(course.opening_date, targetCount > vehicleMaxQuota ? 77 : 42),
       hasHKDWarning,
       isBorrowed,
       borrowNote,

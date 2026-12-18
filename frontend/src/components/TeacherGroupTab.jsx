@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import ExcelImportBox from './ExcelImportBox';
+import SearchableSelect from './SearchableSelect';
 
 export default function TeacherGroupTab({ groups, teachers, onRefresh }) {
   // Form tạo Nhóm giáo viên
@@ -311,22 +312,22 @@ export default function TeacherGroupTab({ groups, teachers, onRefresh }) {
             </h2>
             <form onSubmit={handleCreateTeacher} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-bold text-slate-700 mb-1.5">
                     Thuộc Nhóm Giáo Viên <span className="text-red-500">*</span>
                   </label>
-                  <select
-                    required
+                  <SearchableSelect
                     value={selectedGroupId || groups[0]?.id || ''}
-                    onChange={(e) => setSelectedGroupId(e.target.value)}
-                    className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 outline-none transition"
-                  >
-                    {groups.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.name} {g.has_business_household ? '(Có HKD)' : '(Chưa có HKD)'}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setSelectedGroupId(val)}
+                    options={groups.map((g) => ({
+                      value: String(g.id),
+                      label: `${g.name} ${g.has_business_household ? '(Có HKD)' : '(Chưa có HKD)'}`,
+                      searchText: g.name,
+                    }))}
+                    className="py-2.5 rounded-xl text-sm"
+                    placeholder="Chọn nhóm giáo viên..."
+                    searchPlaceholder="Gõ tên nhóm để tìm nhanh..."
+                  />
                 </div>
                 <div>
                   <div className="flex items-center justify-between mb-1.5">

@@ -199,15 +199,25 @@ test('Cùng 1 khóa/ngày khai giảng cho phép nhóm khác mượn ghép GV & 
   });
   assert.equal(shareValid.valid, true);
 
-  // 2) Nếu nhóm khác cố mượn 3 HV trong cùng khóa (3 + 3 = 6 > 5) -> PHẢI BỊ CHẶN!
-  const shareExceed = validateAllocationRequest({
+  // 2) Nếu nhóm khác ghép thêm 3 HV trong cùng khóa (3 + 3 = 6 HV, > 5 và <= 8) -> được phép nhưng gắn cờ quay đầu 11 tuần (77 ngày); còn vượt > 8 HV (3 + 6 = 9) sẽ bị chặn cứng!
+  const shareExtended = validateAllocationRequest({
     teacher,
     allocations: allocAfterTT,
     courseOpeningDate: '2026-10-12',
     requestedStudents: 3,
   });
+  assert.equal(shareExtended.valid, true);
+  assert.equal(shareExtended.is_extended_11w, true);
+  assert.equal(shareExtended.turnaround_date, '2026-12-28');
+
+  const shareExceed = validateAllocationRequest({
+    teacher,
+    allocations: allocAfterTT,
+    courseOpeningDate: '2026-10-12',
+    requestedStudents: 6,
+  });
   assert.equal(shareExceed.valid, false);
-  assert.match(shareExceed.error, /Vượt quá số lượng còn lại/);
+  assert.match(shareExceed.error, /Vượt quá giới hạn tối đa 8 HV/);
 
   // 3) Sau khi đã lên đủ 5 HV (3 + 2 = 5) trên 12/10/2026 -> khóa cứng cả cùng ngày lẫn mốc +3 tuần, chỉ mở lại sau +6 tuần (23/11/2026)
   const allocFullSameCourse = [
@@ -271,6 +281,61 @@ test('Cùng 1 khóa/ngày khai giảng cho phép nhóm khác mượn ghép GV & 
     }).valid,
     true
   );
+});
+
+test('Ngoại lệ (hạn chế): Lên 8 HV trên 1 xe sẽ quay đầu sau 11 tuần (77 ngày), chặn 9 HV và khóa đủ 11 tuần', () => {
+  const teacher = {
+    id: 10,
+    full_name: 'Nguyễn Chí Cường',
+    group_name: 'TXCLCC. NGUYỄN CHÍ CƯỜNG',
+    max_quota: 5,
+    has_business_household: 1,
+    group_has_business_household: 1,
+  };
+
+  // 1) Lên 9 HV -> chặn cứng
+  const over8 = validateAllocationRequest({
+    teacher,
+    allocations: [],
+    courseOpeningDate: '2026-10-12',
+    requestedStudents: 9,
+  });
+  assert.equal(over8.valid, false);
+
+  // 2) Lên 8 HV khi đang trống -> hợp lệ nhưng gắn cờ is_extended_11w & turnaround = +77 ngày (28/12/2026)
+  const req8 = validateAllocationRequest({
+    teacher,
+    allocations: [],
+    courseOpeningDate: '2026-10-12',
+    requestedStudents: 8,
+  });
+  assert.equal(req8.valid, true);
+  assert.equal(req8.is_extended_11w, true);
+  assert.equal(req8.turnaround_date, '2026-12-28');
+
+  const alloc8 = [
+    {
+      course_id: 22,
+      opening_date: '2026-10-12',
+      student_count: 8,
+      next_eligible_date: '2026-11-02',
+      turnaround_date: '2026-12-28',
+    },
+  ];
+
+  // Sau 6 tuần (23/11/2026) vẫn BỊ KHÓA (chưa đủ 11 tuần!)
+  const at6Weeks = calculateTeacherQuotaStatus(teacher, alloc8, '2026-11-23');
+  assert.equal(at6Weeks.can_enroll_on_reference_date, false);
+  assert.equal(at6Weeks.status_code, 'FULL_WAIT_11_WEEKS');
+  assert.equal(at6Weeks.turnaround_date, '2026-12-28');
+
+  // Đúng ngày thứ 76 (27/12/2026) vẫn bị khóa
+  assert.equal(calculateTeacherQuotaStatus(teacher, alloc8, '2026-12-27').can_enroll_on_reference_date, false);
+
+  // Đúng 11 tuần = 77 ngày (28/12/2026) -> quay đầu đủ 5 HV!
+  const at11Weeks = calculateTeacherQuotaStatus(teacher, alloc8, '2026-12-28');
+  assert.equal(at11Weeks.can_enroll_on_reference_date, true);
+  assert.equal(at11Weeks.remaining_quota, 5);
 });
 
 

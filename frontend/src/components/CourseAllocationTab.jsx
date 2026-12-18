@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Calendar,
   CalendarPlus,
@@ -11,8 +11,13 @@ import {
   Filter,
   Users,
   GraduationCap,
+  ChevronDown,
+  ChevronRight,
+  Search,
+  X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import SearchableSelect from './SearchableSelect';
 import {
   formatDateVN,
   toISODate,
@@ -35,6 +40,8 @@ export default function CourseAllocationTab({
   // Mặc định chỉ hiển thị các Giáo viên & Xe ĐƯỢC PHÉP LÊN KHÓA vào ngày khai giảng đang chọn và ĐÚNG HẠNG KHÓA
   const [onlyShowEligibleOnDate, setOnlyShowEligibleOnDate] = useState(true);
   const [classFilterMode, setClassFilterMode] = useState('AUTO_BY_COURSE'); // 'AUTO_BY_COURSE' | 'ALL' | 'B1' | 'B2' | 'C1'
+  const [eligibleGroupSearch, setEligibleGroupSearch] = useState('');
+  const [expandedEligibleGroupIds, setExpandedEligibleGroupIds] = useState({});
 
   // Form tạo Khóa (Ngày) khai giảng mới
   const [newCourseName, setNewCourseName] = useState('');
@@ -225,7 +232,7 @@ export default function CourseAllocationTab({
     Number(currentVehicle?.quota_status?.remaining_quota ?? currentTeacher?.quota_status?.remaining_quota ?? 5)
   );
 
-  // Danh sách hiển thị ở Bảng Khu vực 2 (lọc theo hạng khóa B1/B2/C1 + đủ điều kiện ngày)
+  // Danh sách hiển thị ở Bảng Khu vực 2 (lọc theo hạng khóa B1/B2/C1 + đủ điều kiện ngày + gom theo từng Nhóm)
   const tableTeachers = teachersWithQuota.filter((t) => {
     const classOk = matchesClassFilter(t.vehicle?.vehicle_class);
     const dateOk = onlyShowEligibleOnDate
@@ -233,6 +240,80 @@ export default function CourseAllocationTab({
       : true;
     return classOk && dateOk;
   });
+
+  const groupedEligibleByGroup = useMemo(() => {
+    const normSearch = (s) =>
+      String(s || '')
+        .normalize('NFC')
+        .toLowerCase()
+        .replace(/đ/g, 'd')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+    const q = normSearch(eligibleGroupSearch);
+
+    const vehicleQuotaById = new Map(
+      (vehiclesWithQuota || []).map((v) => [Number(v.id), v.quota_status])
+    );
+
+    const map = new Map();
+    for (const t of tableTeachers) {
+      if (q) {
+        const hay = normSearch(`${t.group_name} ${t.full_name} ${t.vehicle?.license_plate || ''}`);
+        if (!hay.includes(q)) continue;
+      }
+      const gKey = String(t.group_id);
+      if (!map.has(gKey)) {
+        map.set(gKey, {
+          group_id: t.group_id,
+          group_name: t.group_name || `Nhóm #${t.group_id}`,
+          teachers: [],
+          vehicleCount: 0,
+          pairedEligibleCount: 0,
+          unpairedTeacherCount: 0,
+          totalRemainingQuota: 0,
+        });
+      }
+      const bucket = map.get(gKey);
+      bucket.teachers.push(t);
+      if (t.vehicle) {
+        bucket.vehicleCount += 1;
+        const vQuota = vehicleQuotaById.get(Number(t.vehicle.id));
+        const teacherCan = Boolean(t.quota_status?.can_enroll_on_reference_date);
+        const vehicleCan = vQuota ? Boolean(vQuota.can_enroll_on_reference_date) : true;
+        if (teacherCan && vehicleCan) {
+          const tRem = Number(t.quota_status?.remaining_quota || 0);
+          const vRem = vQuota ? Number(vQuota.remaining_quota || 0) : tRem;
+          const pairQuota = Math.min(tRem, vRem);
+          if (pairQuota > 0) {
+            bucket.pairedEligibleCount += 1;
+            bucket.totalRemainingQuota += pairQuota;
+          }
+        }
+      } else if (t.quota_status?.can_enroll_on_reference_date) {
+        bucket.unpairedTeacherCount += 1;
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) =>
+      String(a.group_name || '').localeCompare(String(b.group_name || ''), 'vi')
+    );
+  }, [tableTeachers, vehiclesWithQuota, eligibleGroupSearch]);
+
+  const toggleEligibleGroup = (groupId) => {
+    const key = String(groupId);
+    setExpandedEligibleGroupIds((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const expandAllEligibleGroups = () => {
+    const next = {};
+    for (const g of groupedEligibleByGroup) next[String(g.group_id)] = true;
+    setExpandedEligibleGroupIds(next);
+  };
+
+  const collapseAllEligibleGroups = () => {
+    setExpandedEligibleGroupIds({});
+  };
 
   // Tìm danh sách tên các Khóa khai giảng hiện có mà một chiếc xe (theo hạng B1/B2/C1) có thể tham gia
   const getMatchingCoursesForVehicleClass = (vClass) => {
@@ -291,7 +372,7 @@ export default function CourseAllocationTab({
     }
   };
 
-  const submitAllocation = async (confirmWithoutHKD = false) => {
+  const submitAllocation = async (confirmWithoutHKD = false, confirmOverQuota = false) => {
     if (!activeCourse || !currentTeacher) return;
     setErrorMsg(null);
     setFeedback(null);
@@ -307,6 +388,7 @@ export default function CourseAllocationTab({
         student_count: Number(studentCount),
         closing_date: activeCourse?.closing_date ? formatDateVN(activeCourse.closing_date) : '',
         confirm_without_business_household: confirmWithoutHKD,
+        confirm_over_quota: confirmOverQuota,
         notes: allocationNotes,
       });
 
@@ -326,7 +408,13 @@ export default function CourseAllocationTab({
       );
     } catch (err) {
       if (err.status === 409 && err.payload?.requires_confirmation) {
-        setPendingHKDWarning(err.payload.message);
+        if (err.payload.warning_type === 'EXTENDED_QUOTA_11_WEEKS') {
+          if (window.confirm(err.payload.message)) {
+            await submitAllocation(confirmWithoutHKD, true);
+          }
+        } else {
+          setPendingHKDWarning(err.payload.message);
+        }
       } else {
         setErrorMsg(err.message);
       }
@@ -419,6 +507,11 @@ export default function CourseAllocationTab({
                   {activeCourse.total_students || 0}{' '}
                   <span className="text-xs font-bold text-slate-600">học viên</span>
                 </div>
+                {Number(studentCount) > 5 && (
+                  <p className="mt-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1">
+                    ⚠️ Hạn chế lên {studentCount} HV (&gt; 5 HV chuẩn): Xe &amp; GV sẽ bị khóa quay đầu sau <strong>11 tuần (77 ngày)</strong> thay vì 6 tuần!
+                  </p>
+                )}
               </div>
 
               <div className="bg-white border border-slate-200 rounded-xl px-3 sm:px-4 py-2 sm:py-2.5 text-center shadow-sm">
@@ -429,6 +522,11 @@ export default function CourseAllocationTab({
                   {activeCourse.allocations?.length || 0}{' '}
                   <span className="text-xs font-normal text-slate-500">lượt xe</span>
                 </div>
+                {Number(studentCount) > 5 && (
+                  <p className="mt-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1">
+                    ⚠️ Hạn chế lên {studentCount} HV (&gt; 5 HV chuẩn): Xe &amp; GV sẽ bị khóa quay đầu sau <strong>11 tuần (77 ngày)</strong> thay vì 6 tuần!
+                  </p>
+                )}
               </div>
 
               <div className="bg-white border border-slate-200 rounded-xl px-3 sm:px-4 py-2 sm:py-2.5 text-center shadow-sm">
@@ -439,6 +537,11 @@ export default function CourseAllocationTab({
                   {activeCourse.participating_groups_count || 0}{' '}
                   <span className="text-xs font-normal text-slate-500">nhóm</span>
                 </div>
+                {Number(studentCount) > 5 && (
+                  <p className="mt-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1">
+                    ⚠️ Hạn chế lên {studentCount} HV (&gt; 5 HV chuẩn): Xe &amp; GV sẽ bị khóa quay đầu sau <strong>11 tuần (77 ngày)</strong> thay vì 6 tuần!
+                  </p>
+                )}
               </div>
             </div>
           </div>
@@ -604,47 +707,49 @@ export default function CourseAllocationTab({
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   1. Khóa Khai Giảng *
                 </label>
-                <select
-                  value={activeCourse?.id || ''}
-                  onChange={(e) => {
-                    setSelectedCourseId(Number(e.target.value));
+                <SearchableSelect
+                  value={activeCourse?.id ? String(activeCourse.id) : ''}
+                  onChange={(val) => {
+                    setSelectedCourseId(Number(val));
                     setClassFilterMode('AUTO_BY_COURSE');
                     setPendingHKDWarning(null);
                     setErrorMsg(null);
                   }}
-                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold bg-blue-50/50 text-blue-950 focus:outline-none focus:ring-2 focus:ring-blue-500 truncate"
-                >
-                  {courses.map((c) => {
+                  options={courses.map((c) => {
                     const cClass = detectCourseClass(c.course_name);
-                    return (
-                      <option key={c.id} value={c.id}>
-                        {formatDateVN(c.opening_date)} — {c.course_name}{' '}
-                        [{c.training_center === 'RENTED' ? 'TT Thuê 250' : 'TT Chính 1000'}]
-                        {cClass ? ` [${cClass}]` : ''} ({c.total_students || 0} HV)
-                      </option>
-                    );
+                    return {
+                      value: String(c.id),
+                      label: `${formatDateVN(c.opening_date)} — ${c.course_name}${cClass ? ` [${cClass}]` : ''} (${c.total_students || 0} HV)`,
+                      subLabel: c.training_center === 'RENTED' ? 'TT Thuê (250 HV)' : 'TT Chính (1.000 HV)',
+                      searchText: `${c.course_name} ${formatDateVN(c.opening_date)} ${cClass}`,
+                    };
                   })}
-                </select>
+                  className="font-semibold bg-blue-50/50 text-blue-950"
+                  placeholder="Chọn khóa khai giảng..."
+                  searchPlaceholder="Gõ tên khóa hoặc ngày (VD: 26068)..."
+                />
               </div>
 
               <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   2. Nhóm Lên Khóa *
                 </label>
-                <select
-                  value={allocatingGroupId}
-                  onChange={(e) => {
-                    setAllocatingGroupId(e.target.value);
+                <SearchableSelect
+                  value={allocatingGroupId ? String(allocatingGroupId) : ''}
+                  onChange={(val) => {
+                    setAllocatingGroupId(val);
                     setPendingHKDWarning(null);
                   }}
-                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 truncate"
-                >
-                  {groupsWithQuota.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name} (Được lên: {g.available_now_quota} HV)
-                    </option>
-                  ))}
-                </select>
+                  options={groupsWithQuota.map((g) => ({
+                    value: String(g.id),
+                    label: g.name,
+                    subLabel: `Được lên: ${g.available_now_quota} HV`,
+                    searchText: g.name,
+                  }))}
+                  className="font-semibold"
+                  placeholder="Chọn nhóm lên khóa..."
+                  searchPlaceholder="Gõ tên nhóm (VD: kim mai, tt)..."
+                />
               </div>
             </div>
 
@@ -659,10 +764,9 @@ export default function CourseAllocationTab({
                     </span>
                   )}
                 </label>
-                <select
-                  value={selectedTeacherId}
-                  onChange={(e) => {
-                    const tId = e.target.value;
+                <SearchableSelect
+                  value={selectedTeacherId ? String(selectedTeacherId) : ''}
+                  onChange={(tId) => {
                     setSelectedTeacherId(tId);
                     setPendingHKDWarning(null);
                     const found = teachersWithQuota.find((x) => Number(x.id) === Number(tId));
@@ -679,38 +783,27 @@ export default function CourseAllocationTab({
                       }
                     }
                   }}
-                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 truncate"
-                >
-                  {selectableTeachers.length === 0 && (
-                    <option value="">
-                      -- Không có GV {effectiveClassFilter ? `hạng ${effectiveClassFilter}` : ''} đủ điều kiện --
-                    </option>
-                  )}
-                  {sameGroupTeachers.length > 0 && (
-                    <optgroup label="Giáo viên trong nhóm">
-                      {sameGroupTeachers.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.quota_status.can_enroll_on_reference_date ? '✓' : '⛔'}{' '}
-                          {t.full_name}{' '}
-                          {t.vehicle ? `(Xe ${t.vehicle.license_plate})` : '(Chưa có xe)'} — [Còn:{' '}
-                          {t.quota_status.remaining_quota} HV]
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {allowBorrowCrossGroup && otherGroupTeachers.length > 0 && (
-                    <optgroup label="Mượn giáo viên nhóm khác">
-                      {otherGroupTeachers.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.quota_status.can_enroll_on_reference_date ? '✓' : '⛔'} [Mượn từ{' '}
-                          {t.group_name}] {t.full_name}{' '}
-                          {t.vehicle ? `(Xe ${t.vehicle.license_plate})` : ''} — [Còn:{' '}
-                          {t.quota_status.remaining_quota} HV]
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
+                  options={[
+                    ...sameGroupTeachers.map((t) => ({
+                      value: String(t.id),
+                      group: 'Giáo viên trong nhóm',
+                      label: `${t.quota_status.can_enroll_on_reference_date ? '✓' : '⛔'} ${t.full_name} — [Còn: ${t.quota_status.remaining_quota} HV]`,
+                      subLabel: t.vehicle ? `Xe ${t.vehicle.license_plate} • ${t.group_name}` : `Chưa có xe riêng • ${t.group_name}`,
+                      searchText: `${t.full_name} ${t.group_name} ${t.vehicle?.license_plate || ''}`,
+                    })),
+                    ...(allowBorrowCrossGroup
+                      ? otherGroupTeachers.map((t) => ({
+                          value: String(t.id),
+                          group: 'Mượn giáo viên nhóm khác',
+                          label: `${t.quota_status.can_enroll_on_reference_date ? '✓' : '⛔'} ${t.full_name} — [Còn: ${t.quota_status.remaining_quota} HV]`,
+                          subLabel: `Mượn từ ${t.group_name}${t.vehicle ? ` • Xe ${t.vehicle.license_plate}` : ''}`,
+                          searchText: `${t.full_name} ${t.group_name} ${t.vehicle?.license_plate || ''}`,
+                        }))
+                      : []),
+                  ]}
+                  placeholder={`-- Không có GV ${effectiveClassFilter ? `hạng ${effectiveClassFilter}` : ''} đủ điều kiện --`}
+                  searchPlaceholder="Gõ tên GV, nhóm hoặc biển số..."
+                />
               </div>
 
               <div className="min-w-0">
@@ -722,42 +815,34 @@ export default function CourseAllocationTab({
                     </span>
                   )}
                 </label>
-                <select
-                  value={selectedVehicleId}
-                  onChange={(e) => {
-                    setSelectedVehicleId(e.target.value);
+                <SearchableSelect
+                  value={selectedVehicleId ? String(selectedVehicleId) : ''}
+                  onChange={(val) => {
+                    setSelectedVehicleId(val);
                     setPendingHKDWarning(null);
                   }}
-                  className="w-full max-w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 truncate"
-                >
-                  {selectableVehicles.length === 0 && (
-                    <option value="">
-                      -- Không có Xe {effectiveClassFilter ? `hạng ${effectiveClassFilter}` : ''} đủ điều kiện --
-                    </option>
-                  )}
-                  {sameGroupVehicles.length > 0 && (
-                    <optgroup label="Xe trong nhóm">
-                      {sameGroupVehicles.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.quota_status.can_enroll_on_reference_date ? '✓' : '⛔'}{' '}
-                          {v.license_plate} (Hạng {v.vehicle_class}) — [Còn:{' '}
-                          {v.quota_status.remaining_quota} HV]
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {allowBorrowCrossGroup && otherGroupVehicles.length > 0 && (
-                    <optgroup label="Mượn xe nhóm khác">
-                      {otherGroupVehicles.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.quota_status.can_enroll_on_reference_date ? '✓' : '⛔'} [Mượn từ{' '}
-                          {v.group_name}] {v.license_plate} (Hạng {v.vehicle_class}) — [Còn:{' '}
-                          {v.quota_status.remaining_quota} HV]
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
+                  options={[
+                    ...sameGroupVehicles.map((v) => ({
+                      value: String(v.id),
+                      group: 'Xe trong nhóm',
+                      label: `${v.quota_status.can_enroll_on_reference_date ? '✓' : '⛔'} ${v.license_plate} (Hạng ${v.vehicle_class}) — [Còn: ${v.quota_status.remaining_quota} HV]`,
+                      subLabel: v.group_name,
+                      searchText: `${v.license_plate} ${v.vehicle_class} ${v.group_name}`,
+                    })),
+                    ...(allowBorrowCrossGroup
+                      ? otherGroupVehicles.map((v) => ({
+                          value: String(v.id),
+                          group: 'Mượn xe nhóm khác',
+                          label: `${v.quota_status.can_enroll_on_reference_date ? '✓' : '⛔'} ${v.license_plate} (Hạng ${v.vehicle_class}) — [Còn: ${v.quota_status.remaining_quota} HV]`,
+                          subLabel: `Mượn từ ${v.group_name}`,
+                          searchText: `${v.license_plate} ${v.vehicle_class} ${v.group_name}`,
+                        }))
+                      : []),
+                  ]}
+                  className="font-semibold"
+                  placeholder={`-- Không có Xe ${effectiveClassFilter ? `hạng ${effectiveClassFilter}` : ''} đủ điều kiện --`}
+                  searchPlaceholder="Gõ biển số (VD: 21543) hoặc nhóm..."
+                />
               </div>
             </div>
 
@@ -771,9 +856,9 @@ export default function CourseAllocationTab({
                   <input
                     type="number"
                     min={1}
-                    max={5}
+                    max={8}
                     value={studentCount}
-                    onChange={(e) => setStudentCount(Math.min(5, Math.max(1, Number(e.target.value))))}
+                    onChange={(e) => setStudentCount(Math.min(8, Math.max(1, Number(e.target.value))))}
                     className="w-16 sm:w-20 px-2 sm:px-3 py-2 border border-slate-300 rounded-lg text-base font-black text-center text-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-500 shrink-0"
                   />
                   {/* Nút bấm nhanh 1, 2, 3, 4, 5 cực tiện lợi */}
@@ -794,6 +879,11 @@ export default function CourseAllocationTab({
                     ))}
                   </div>
                 </div>
+                {Number(studentCount) > 5 && (
+                  <p className="mt-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1">
+                    ⚠️ Hạn chế lên {studentCount} HV (&gt; 5 HV chuẩn): Xe &amp; GV sẽ bị khóa quay đầu sau <strong>11 tuần (77 ngày)</strong> thay vì 6 tuần!
+                  </p>
+                )}
               </div>
 
               <div>
@@ -897,6 +987,11 @@ export default function CourseAllocationTab({
                     Hủy Bỏ
                   </button>
                 </div>
+                {Number(studentCount) > 5 && (
+                  <p className="mt-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1">
+                    ⚠️ Hạn chế lên {studentCount} HV (&gt; 5 HV chuẩn): Xe &amp; GV sẽ bị khóa quay đầu sau <strong>11 tuần (77 ngày)</strong> thay vì 6 tuần!
+                  </p>
+                )}
               </div>
             )}
 
@@ -973,6 +1068,11 @@ export default function CourseAllocationTab({
                     title="Chọn ngày khai giảng từ lịch"
                   />
                 </div>
+                {Number(studentCount) > 5 && (
+                  <p className="mt-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1">
+                    ⚠️ Hạn chế lên {studentCount} HV (&gt; 5 HV chuẩn): Xe &amp; GV sẽ bị khóa quay đầu sau <strong>11 tuần (77 ngày)</strong> thay vì 6 tuần!
+                  </p>
+                )}
               </div>
 
               <div>
@@ -1000,22 +1100,38 @@ export default function CourseAllocationTab({
                     title="Chọn ngày bế giảng từ lịch"
                   />
                 </div>
+                {Number(studentCount) > 5 && (
+                  <p className="mt-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1">
+                    ⚠️ Hạn chế lên {studentCount} HV (&gt; 5 HV chuẩn): Xe &amp; GV sẽ bị khóa quay đầu sau <strong>11 tuần (77 ngày)</strong> thay vì 6 tuần!
+                  </p>
+                )}
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Thuộc Trung Tâm Đào Tạo (Tách Riêng Lưu Lượng Thông Tư) *
-              </label>
-              <select
-                value={newTrainingCenter}
-                onChange={(e) => setNewTrainingCenter(e.target.value)}
-                className="w-full px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-bold bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              >
-                <option value="MAIN">🏫 Trung tâm chính — Sông Tiền (Giới hạn 1.000 HV)</option>
-                <option value="RENTED">🏢 Trung tâm thuê ngoài (Giới hạn 250 HV)</option>
-              </select>
-            </div>
+            <label
+              className={`flex items-start gap-3 p-3 rounded-xl border-2 cursor-pointer transition select-none ${
+                newTrainingCenter === 'RENTED'
+                  ? 'bg-purple-50 border-purple-400 text-purple-950'
+                  : 'bg-slate-50 border-slate-200 hover:border-slate-300 text-slate-800'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={newTrainingCenter === 'RENTED'}
+                onChange={(e) => setNewTrainingCenter(e.target.checked ? 'RENTED' : 'MAIN')}
+                className="mt-0.5 w-4 h-4 rounded accent-purple-700 cursor-pointer shrink-0"
+              />
+              <div className="text-xs leading-snug">
+                <div className="font-bold">
+                  Khóa thuê sân ngoài (Giới hạn 250 HV)
+                </div>
+                <div className="text-[11px] mt-0.5 opacity-80">
+                  {newTrainingCenter === 'RENTED'
+                    ? '🏢 Đang chọn: Tính vào lưu lượng Trung tâm thuê sân ngoài (250 HV).'
+                    : '🏫 Mặc định (không tích): Tính vào lưu lượng tại Trung tâm chính Sông Tiền (1.000 HV).'}
+                </div>
+              </div>
+            </label>
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Ghi chú</label>
@@ -1107,130 +1223,237 @@ export default function CourseAllocationTab({
           ))}
         </div>
 
-        {tableTeachers.length === 0 ? (
+        {/* Thanh tìm nhanh nhóm / GV / biển số & nút Mở/Thu gọn tất cả */}
+        {tableTeachers.length > 0 && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-900 font-bold text-xs">
+                {groupedEligibleByGroup.length} nhóm • {tableTeachers.length} GV/Xe
+              </span>
+              <button
+                type="button"
+                onClick={expandAllEligibleGroups}
+                className="px-2.5 py-1 text-[11px] font-bold bg-white hover:bg-emerald-50 text-emerald-800 border border-slate-300 rounded-lg cursor-pointer transition"
+              >
+                Mở tất cả
+              </button>
+              <button
+                type="button"
+                onClick={collapseAllEligibleGroups}
+                className="px-2.5 py-1 text-[11px] font-bold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg cursor-pointer transition"
+              >
+                Thu gọn tất cả
+              </button>
+            </div>
+            <div className="relative w-full sm:w-72">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={eligibleGroupSearch}
+                onChange={(e) => setEligibleGroupSearch(e.target.value)}
+                placeholder="Tìm nhanh tên nhóm, GV, biển số..."
+                className="w-full pl-8 pr-7 py-1.5 bg-white border border-slate-300 rounded-lg text-xs placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+              />
+              {eligibleGroupSearch && (
+                <button
+                  type="button"
+                  onClick={() => setEligibleGroupSearch('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {groupedEligibleByGroup.length === 0 ? (
           <div className="p-6 bg-amber-50 border border-amber-200 rounded-xl text-center text-sm text-amber-900 font-semibold">
             Không có Giáo viên / Xe <strong>{effectiveClassFilter ? `Hạng ${effectiveClassFilter}` : ''}</strong> nào đủ điều kiện lên khóa vào ngày <strong>{formatDateVN(referenceDate)}</strong>. Hãy chọn ngày khai giảng khác, đổi bộ lọc hạng ở trên, hoặc bấm <em>"Xem thêm cả các Xe/GV đang chờ đủ 6T/3T"</em> để xem ngày quay đầu.
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-slate-200">
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="bg-emerald-50 text-emerald-950 border-b border-emerald-200">
-                  <th className="py-2.5 px-3">Giáo Viên &amp; Nhóm</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Biển Số &amp; Hạng</th>
-                  <th className="py-2.5 px-3">Được Lên Khóa Nào?</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Định Mức ({formatDateVN(referenceDate)})</th>
-                  <th className="py-2.5 px-3">Trạng Thái Chu Kỳ 3T / 6T</th>
-                  <th className="py-2.5 px-3 text-right whitespace-nowrap w-32">Chọn Nhanh</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {tableTeachers.map((t) => {
-                  const q = t.quota_status;
-                  const isSelected = Number(t.id) === Number(selectedTeacherId);
-                  const vClass = normalizeVehicleClass(t.vehicle?.vehicle_class);
-                  const matchingCourses = getMatchingCoursesForVehicleClass(vClass);
+          <div className="space-y-2">
+            {groupedEligibleByGroup.map((grp) => {
+              const isExpanded =
+                Boolean(eligibleGroupSearch.trim()) ||
+                Boolean(expandedEligibleGroupIds[String(grp.group_id)]);
+              return (
+                <div
+                  key={grp.group_id}
+                  className={`rounded-xl border transition bg-white ${
+                    isExpanded
+                      ? 'border-emerald-400 shadow-sm ring-1 ring-emerald-100'
+                      : 'border-slate-200 hover:border-emerald-300'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleEligibleGroup(grp.group_id)}
+                    className={`w-full px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-left transition cursor-pointer rounded-t-xl ${
+                      isExpanded
+                        ? 'bg-emerald-50/80 border-b border-emerald-200'
+                        : 'bg-white hover:bg-slate-50 rounded-b-xl'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`p-1 rounded-lg shrink-0 ${
+                          isExpanded
+                            ? 'bg-emerald-700 text-white'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="w-4 h-4" />
+                        ) : (
+                          <ChevronRight className="w-4 h-4" />
+                        )}
+                      </span>
+                      <Users className="w-4 h-4 text-emerald-700 shrink-0" />
+                      <span className="font-extrabold text-xs sm:text-sm text-slate-900 truncate">
+                        {grp.group_name}
+                      </span>
+                    </div>
 
-                  return (
-                    <tr
-                      key={t.id}
-                      className={
-                        isSelected
-                          ? 'bg-blue-50/80'
-                          : q.can_enroll_on_reference_date
-                          ? 'hover:bg-emerald-50/40'
-                          : 'bg-red-50/40 opacity-75'
-                      }
-                    >
-                      <td className="py-2.5 px-3 max-w-[230px] align-middle">
-                        <div className="font-bold text-slate-900 leading-snug">
-                          {t.full_name}
-                        </div>
-                        <div className="text-[11px] font-semibold text-slate-500 leading-snug mt-0.5 break-words">
-                          {t.group_name}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap align-middle">
-                        {t.vehicle ? (
-                          <div className="flex flex-col items-start gap-1">
-                            <span className="inline-block whitespace-nowrap px-2 py-0.5 bg-amber-300 text-slate-950 font-bold rounded border border-slate-700 text-[11px]">
-                              {t.vehicle.license_plate}
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded font-black text-[10px] ${
-                                vClass === 'B1'
-                                  ? 'bg-purple-100 text-purple-900 border border-purple-300'
-                                  : vClass === 'B2'
-                                  ? 'bg-blue-100 text-blue-900 border border-blue-300'
-                                  : 'bg-orange-100 text-orange-900 border border-orange-300'
-                              }`}
-                            >
-                              Hạng {vClass}
-                            </span>
-                          </div>
-                        ) : (
-                          <span className="text-indigo-700 font-semibold italic text-[11px]">
-                            Chưa có xe riêng
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 max-w-[210px] align-middle">
-                        <div className="font-bold text-slate-900 leading-snug">
-                          {getCoursePatternLabel(vClass)}
-                        </div>
-                        {matchingCourses.length > 0 && (
-                          <div className="text-[11px] text-slate-500 mt-0.5 leading-snug break-words">
-                            Khớp:{' '}
-                            {matchingCourses
-                              .slice(0, 2)
-                              .map((mc) => `${mc.course_name} (${formatDateVN(mc.opening_date)})`)
-                              .join(', ')}
-                            {matchingCourses.length > 2 ? ` (+${matchingCourses.length - 2})` : ''}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap align-middle">
-                        {q.can_enroll_on_reference_date ? (
-                          <span className="inline-block whitespace-nowrap px-2.5 py-0.5 bg-emerald-600 text-white font-bold rounded-full shadow-2xs text-[11px]">
-                            Tối đa {q.remaining_quota} HV
-                          </span>
-                        ) : (
-                          <span className="inline-block whitespace-nowrap px-2.5 py-0.5 bg-red-100 text-red-900 font-bold rounded-full text-[11px]">
-                            Không thể lên (0 HV)
-                          </span>
-                        )}
-                        <div className="text-[11px] font-semibold text-slate-500 mt-1">
-                          Đã lên 6T: <strong className="text-slate-800">{q.used_quota}/{q.max_quota} HV</strong>
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-700 leading-relaxed min-w-[200px] max-w-[300px] align-middle">
-                        {q.status_message}
-                      </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap align-middle">
-                        {q.can_enroll_on_reference_date ? (
-                          <button
-                            type="button"
-                            onClick={() => handleQuickPickTeacherAndVehicle(t, t.vehicle?.id)}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap ${
-                              isSelected
-                                ? 'bg-blue-700 text-white shadow-sm'
-                                : 'bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-400'
-                            }`}
-                          >
-                            <Check className="w-3.5 h-3.5 shrink-0" />
-                            <span>{isSelected ? 'Đang chọn' : 'Chọn lên'}</span>
-                          </button>
-                        ) : (
-                          <span className="text-red-600 font-semibold text-[11px]">
-                            Chưa đủ 6T/3T
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                    <div className="flex flex-wrap items-center gap-1.5 pl-8 sm:pl-0 shrink-0">
+                      <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 font-bold text-[11px] whitespace-nowrap">
+                        {grp.teachers.length} GV • {grp.vehicleCount} xe
+                      </span>
+                      {grp.totalRemainingQuota > 0 ? (
+                        <span className="px-2.5 py-0.5 rounded-full bg-emerald-600 text-white font-bold text-[11px] whitespace-nowrap">
+                          Được lên: {grp.totalRemainingQuota} HV
+                        </span>
+                      ) : (
+                        <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[11px] whitespace-nowrap">
+                          0 HV (Cần mượn xe)
+                        </span>
+                      )}
+                      <span className="text-[11px] font-bold text-emerald-800 ml-1 whitespace-nowrap">
+                        {isExpanded ? 'Thu gọn ▴' : 'Xem GV & Xe ▾'}
+                      </span>
+                    </div>
+                  </button>
+
+                  {isExpanded && (
+                    <div className="overflow-x-auto rounded-b-xl">
+                      <table className="w-full text-xs text-left border-collapse">
+                        <thead>
+                          <tr className="bg-slate-100/90 text-slate-700 border-b border-slate-200">
+                            <th className="py-2 px-3">Giáo Viên</th>
+                            <th className="py-2 px-3 whitespace-nowrap">Biển Số &amp; Hạng</th>
+                            <th className="py-2 px-3">Được Lên Khóa Nào?</th>
+                            <th className="py-2 px-3 whitespace-nowrap">Định Mức ({formatDateVN(referenceDate)})</th>
+                            <th className="py-2 px-3">Trạng Thái Chu Kỳ 3T / 6T</th>
+                            <th className="py-2 px-3 text-right whitespace-nowrap w-28">Chọn Nhanh</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {grp.teachers.map((t) => {
+                            const q = t.quota_status;
+                            const isSelected = Number(t.id) === Number(selectedTeacherId);
+                            const vClass = normalizeVehicleClass(t.vehicle?.vehicle_class);
+                            const matchingCourses = getMatchingCoursesForVehicleClass(vClass);
+
+                            return (
+                              <tr
+                                key={t.id}
+                                className={
+                                  isSelected
+                                    ? 'bg-blue-50/80'
+                                    : q.can_enroll_on_reference_date
+                                    ? 'hover:bg-emerald-50/40'
+                                    : 'bg-red-50/40 opacity-75'
+                                }
+                              >
+                                <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap align-middle">
+                                  {t.full_name}
+                                </td>
+                                <td className="py-2.5 px-3 whitespace-nowrap align-middle">
+                                  {t.vehicle ? (
+                                    <div className="flex flex-col items-start gap-1">
+                                      <span className="inline-block whitespace-nowrap px-2 py-0.5 bg-amber-300 text-slate-950 font-bold rounded border border-slate-700 text-[11px]">
+                                        {t.vehicle.license_plate}
+                                      </span>
+                                      <span
+                                        className={`px-2 py-0.5 rounded font-black text-[10px] ${
+                                          vClass === 'B1'
+                                            ? 'bg-purple-100 text-purple-900 border border-purple-300'
+                                            : vClass === 'B2'
+                                            ? 'bg-blue-100 text-blue-900 border border-blue-300'
+                                            : 'bg-orange-100 text-orange-900 border border-orange-300'
+                                        }`}
+                                      >
+                                        Hạng {vClass}
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <span className="text-indigo-700 font-semibold italic text-[11px]">
+                                      Chưa có xe riêng
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 max-w-[200px] align-middle">
+                                  <div className="font-bold text-slate-900 leading-snug">
+                                    {getCoursePatternLabel(vClass)}
+                                  </div>
+                                  {matchingCourses.length > 0 && (
+                                    <div className="text-[11px] text-slate-500 mt-0.5 leading-snug break-words">
+                                      Khớp:{' '}
+                                      {matchingCourses
+                                        .slice(0, 2)
+                                        .map((mc) => `${mc.course_name} (${formatDateVN(mc.opening_date)})`)
+                                        .join(', ')}
+                                      {matchingCourses.length > 2 ? ` (+${matchingCourses.length - 2})` : ''}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 whitespace-nowrap align-middle">
+                                  {q.can_enroll_on_reference_date ? (
+                                    <span className="inline-block whitespace-nowrap px-2.5 py-0.5 bg-emerald-600 text-white font-bold rounded-full shadow-2xs text-[11px]">
+                                      Tối đa {q.remaining_quota} HV
+                                    </span>
+                                  ) : (
+                                    <span className="inline-block whitespace-nowrap px-2.5 py-0.5 bg-red-100 text-red-900 font-bold rounded-full text-[11px]">
+                                      Không thể lên (0 HV)
+                                    </span>
+                                  )}
+                                  <div className="text-[11px] font-semibold text-slate-500 mt-1">
+                                    Đã lên 6T: <strong className="text-slate-800">{q.used_quota}/{q.max_quota} HV</strong>
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-700 leading-relaxed min-w-[200px] max-w-[300px] align-middle">
+                                  {q.status_message}
+                                </td>
+                                <td className="py-2.5 px-3 text-right whitespace-nowrap align-middle">
+                                  {q.can_enroll_on_reference_date ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleQuickPickTeacherAndVehicle(t, t.vehicle?.id)}
+                                      className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap ${
+                                        isSelected
+                                          ? 'bg-blue-700 text-white shadow-sm'
+                                          : 'bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-400'
+                                      }`}
+                                    >
+                                      <Check className="w-3.5 h-3.5 shrink-0" />
+                                      <span>{isSelected ? 'Đang chọn' : 'Chọn lên'}</span>
+                                    </button>
+                                  ) : (
+                                    <span className="text-red-600 font-semibold text-[11px]">
+                                      Chưa đủ 6T/3T
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

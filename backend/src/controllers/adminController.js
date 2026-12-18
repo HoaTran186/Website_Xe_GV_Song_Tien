@@ -207,6 +207,17 @@ function importByTable(req, res) {
           ).run(name, hasHKD, hkdInfo, notes);
           created += 1;
         }
+
+        // Nếu tổng ghép cùng khóa/ngày vượt 5 HV (VD 4 + 4 = 8 HV) -> đồng bộ turnaround_date = +11 tuần (77 ngày) cho cả các dòng trước đó cùng khóa/ngày
+        if (isExtended11W) {
+          const newTurnaround11W = addDays(course.opening_date, 77);
+          db.prepare(
+            `UPDATE course_allocations
+             SET turnaround_date = ?
+             WHERE course_id IN (SELECT id FROM opening_courses WHERE opening_date = ?)
+               AND (teacher_id = ? OR vehicle_id = ?)`
+          ).run(newTurnaround11W, course.opening_date, teacherRow.id, chosenVehicle.id);
+        }
       }
 
       renumberTableIds(db, 'teacher_groups');
@@ -318,6 +329,17 @@ function importByTable(req, res) {
              WHERE id = ?`
           ).run(group.id, tInfo.lastInsertRowid, plate, vehicleClass, maxQuota, existingVehicle.id);
           created += 1;
+        }
+
+        // Nếu tổng ghép cùng khóa/ngày vượt 5 HV (VD 4 + 4 = 8 HV) -> đồng bộ turnaround_date = +11 tuần (77 ngày) cho cả các dòng trước đó cùng khóa/ngày
+        if (isExtended11W) {
+          const newTurnaround11W = addDays(course.opening_date, 77);
+          db.prepare(
+            `UPDATE course_allocations
+             SET turnaround_date = ?
+             WHERE course_id IN (SELECT id FROM opening_courses WHERE opening_date = ?)
+               AND (teacher_id = ? OR vehicle_id = ?)`
+          ).run(newTurnaround11W, course.opening_date, teacherRow.id, chosenVehicle.id);
         } else {
           const tInfo = db
             .prepare(
@@ -331,6 +353,17 @@ function importByTable(req, res) {
              VALUES (?, ?, ?, ?, ?, ?)`
           ).run(group.id, tInfo.lastInsertRowid, plate, normPlate, vehicleClass, maxQuota);
           created += 1;
+        }
+
+        // Nếu tổng ghép cùng khóa/ngày vượt 5 HV (VD 4 + 4 = 8 HV) -> đồng bộ turnaround_date = +11 tuần (77 ngày) cho cả các dòng trước đó cùng khóa/ngày
+        if (isExtended11W) {
+          const newTurnaround11W = addDays(course.opening_date, 77);
+          db.prepare(
+            `UPDATE course_allocations
+             SET turnaround_date = ?
+             WHERE course_id IN (SELECT id FROM opening_courses WHERE opening_date = ?)
+               AND (teacher_id = ? OR vehicle_id = ?)`
+          ).run(newTurnaround11W, course.opening_date, teacherRow.id, chosenVehicle.id);
         }
       }
 
@@ -397,6 +430,17 @@ function importByTable(req, res) {
           ).run(finalName, openingDate, closingDate, trainingCenter, notes);
           created += 1;
         }
+
+        // Nếu tổng ghép cùng khóa/ngày vượt 5 HV (VD 4 + 4 = 8 HV) -> đồng bộ turnaround_date = +11 tuần (77 ngày) cho cả các dòng trước đó cùng khóa/ngày
+        if (isExtended11W) {
+          const newTurnaround11W = addDays(course.opening_date, 77);
+          db.prepare(
+            `UPDATE course_allocations
+             SET turnaround_date = ?
+             WHERE course_id IN (SELECT id FROM opening_courses WHERE opening_date = ?)
+               AND (teacher_id = ? OR vehicle_id = ?)`
+          ).run(newTurnaround11W, course.opening_date, teacherRow.id, chosenVehicle.id);
+        }
       }
 
       renumberCourses(db);
@@ -431,6 +475,107 @@ function importByTable(req, res) {
         )
         .all();
       let borrowedCount = 0;
+      let pendingUpdateCount = 0;
+      let extended11WCount = 0;
+
+      // Nhận diện ô ghi tạm "thuê xe TT" / "Thuê gv TT" / "chờ cập nhật" để lưu lại & gắn cờ nhắc Admin cập nhật sau
+      const isPlaceholderRentVehicle = (val) => {
+        const n = normalizeLoose(val);
+        return (
+          n.includes('thuexe') ||
+          n.includes('chocapnhatxe') ||
+          n.includes('chuacoxe') ||
+          n === 'chocapnhat'
+        );
+      };
+      const isPlaceholderRentTeacher = (val) => {
+        const n = normalizeLoose(val);
+        return (
+          n.includes('thuegv') ||
+          n.includes('thuegiaovien') ||
+          n.includes('chocapnhatgv') ||
+          n.includes('chuacogv') ||
+          n === 'chocapnhat'
+        );
+      };
+
+      const ensureCenterGroup = () => {
+        let ttGroup =
+          allGroupsList.find((g) => normalizeLoose(g.name) === 'tt') || allGroupsList[0] || null;
+        if (!ttGroup) {
+          const gInfo = db
+            .prepare(
+              'INSERT INTO teacher_groups (name, has_business_household, notes) VALUES (?, 1, ?)'
+            )
+            .run('TT', 'Nhóm Trung tâm');
+          ttGroup = db
+            .prepare('SELECT * FROM teacher_groups WHERE id = ?')
+            .get(gInfo.lastInsertRowid);
+          allGroupsList.push(ttGroup);
+        }
+        return ttGroup;
+      };
+
+      const ensurePlaceholderTeacher = () => {
+        const placeholderName = 'Thuê GV TT (Chờ cập nhật)';
+        let found = allTeachersList.find(
+          (t) => normalizeLoose(t.full_name) === normalizeLoose(placeholderName)
+        );
+        if (!found) {
+          const ttGroup = ensureCenterGroup();
+          const tInfo = db
+            .prepare(
+              'INSERT INTO teachers (group_id, full_name, has_business_household) VALUES (?, ?, 1)'
+            )
+            .run(ttGroup.id, placeholderName);
+          found = db
+            .prepare(
+              `SELECT t.*, tg.name AS group_name, tg.has_business_household AS group_has_hkd,
+                      v.id AS default_vehicle_id
+               FROM teachers t
+               JOIN teacher_groups tg ON tg.id = t.group_id
+               LEFT JOIN vehicles v ON v.teacher_id = t.id
+               WHERE t.id = ?`
+            )
+            .get(tInfo.lastInsertRowid);
+          allTeachersList.push(found);
+        }
+        return found;
+      };
+
+      const ensurePlaceholderVehicle = () => {
+        const normPlaceholderPlate = 'THUEXETTCHOCAPNHAT';
+        let found = db
+          .prepare(
+            `SELECT v.*, COALESCE(v.group_id, t.group_id) AS effective_group_id,
+                    tg.name AS vehicle_group_name, t.full_name AS owner_teacher_name
+             FROM vehicles v
+             LEFT JOIN teachers t ON t.id = v.teacher_id
+             LEFT JOIN teacher_groups tg ON tg.id = COALESCE(v.group_id, t.group_id)
+             WHERE v.normalized_plate = ?`
+          )
+          .get(normPlaceholderPlate);
+        if (!found) {
+          const ttGroup = ensureCenterGroup();
+          const vInfo = db
+            .prepare(
+              `INSERT INTO vehicles (group_id, teacher_id, license_plate, normalized_plate, vehicle_class, max_quota)
+               VALUES (?, NULL, ?, ?, 'B2', 999)`
+            )
+            .run(ttGroup.id, 'THUÊ XE TT (Chờ cập nhật)', normPlaceholderPlate);
+          found = db
+            .prepare(
+              `SELECT v.*, COALESCE(v.group_id, t.group_id) AS effective_group_id,
+                      tg.name AS vehicle_group_name, t.full_name AS owner_teacher_name
+               FROM vehicles v
+               LEFT JOIN teachers t ON t.id = v.teacher_id
+               LEFT JOIN teacher_groups tg ON tg.id = COALESCE(v.group_id, t.group_id)
+               WHERE v.id = ?`
+            )
+            .get(vInfo.lastInsertRowid);
+        }
+        return found;
+      };
 
       for (let i = 0; i < rows.length; i++) {
         const getVal = createRowAccessor(rows[i]);
@@ -588,6 +733,17 @@ function importByTable(req, res) {
             .get(teacherRow.default_vehicle_id);
         }
 
+        // Hỗ trợ trường hợp ghi tạm "thuê xe TT" / "Thuê gv TT" để lưu vào khóa & nhắc cập nhật sau
+        const isPendingVehicle = !chosenVehicle && plate && isPlaceholderRentVehicle(plate);
+        const isPendingTeacher = !teacherRow && teacherName && isPlaceholderRentTeacher(teacherName);
+
+        if (isPendingTeacher) {
+          teacherRow = ensurePlaceholderTeacher();
+        }
+        if (isPendingVehicle) {
+          chosenVehicle = ensurePlaceholderVehicle();
+        }
+
         if (!teacherRow) {
           errors.push(`Dòng ${i + 1}: Không tìm thấy Giáo viên "${teacherName || plate}"`);
           continue;
@@ -604,29 +760,40 @@ function importByTable(req, res) {
           ? Boolean(allocatingGroup.has_business_household)
           : Boolean(teacherRow.group_has_hkd);
 
-        // 4. Tự động phát hiện Mượn Giáo Viên hoặc Mượn Xe liên nhóm
+        // 4. Tự động phát hiện Mượn Giáo Viên / Mượn Xe liên nhóm hoặc Chờ cập nhật (Thuê Xe TT / Thuê GV TT)
         const borrowReasons = [];
-        if (Number(teacherRow.group_id) !== Number(finalAllocatingGroupId)) {
-          borrowReasons.push(
-            `Mượn tên GV ${teacherRow.full_name} (thuộc ${teacherRow.group_name})`
-          );
-        }
-        if (
-          chosenVehicle.effective_group_id &&
-          Number(chosenVehicle.effective_group_id) !== Number(finalAllocatingGroupId)
-        ) {
-          borrowReasons.push(
-            `Mượn Xe ${chosenVehicle.license_plate} (thuộc ${
-              chosenVehicle.vehicle_group_name || 'nhóm khác'
-            })`
-          );
-        } else if (
-          chosenVehicle.teacher_id &&
-          Number(chosenVehicle.teacher_id) !== Number(teacherRow.id)
-        ) {
-          borrowReasons.push(
-            `Ghép Xe ${chosenVehicle.license_plate} (của GV ${chosenVehicle.owner_teacher_name})`
-          );
+        if (isPendingTeacher && isPendingVehicle) {
+          borrowReasons.push('⏳ Chờ cập nhật (Thuê Xe TT • Thuê GV TT)');
+          pendingUpdateCount += 1;
+        } else {
+          if (isPendingTeacher) {
+            borrowReasons.push(`⏳ Chờ cập nhật GV (${teacherName})`);
+            pendingUpdateCount += 1;
+          } else if (Number(teacherRow.group_id) !== Number(finalAllocatingGroupId)) {
+            borrowReasons.push(
+              `Mượn tên GV ${teacherRow.full_name} (thuộc ${teacherRow.group_name})`
+            );
+          }
+          if (isPendingVehicle) {
+            borrowReasons.push(`⏳ Chờ cập nhật Xe (${plate})`);
+            if (!isPendingTeacher) pendingUpdateCount += 1;
+          } else if (
+            chosenVehicle.effective_group_id &&
+            Number(chosenVehicle.effective_group_id) !== Number(finalAllocatingGroupId)
+          ) {
+            borrowReasons.push(
+              `Mượn Xe ${chosenVehicle.license_plate} (thuộc ${
+                chosenVehicle.vehicle_group_name || 'nhóm khác'
+              })`
+            );
+          } else if (
+            chosenVehicle.teacher_id &&
+            Number(chosenVehicle.teacher_id) !== Number(teacherRow.id)
+          ) {
+            borrowReasons.push(
+              `Ghép Xe ${chosenVehicle.license_plate} (của GV ${chosenVehicle.owner_teacher_name})`
+            );
+          }
         }
 
         const isBorrowed = borrowReasons.length > 0 ? 1 : 0;
@@ -654,47 +821,68 @@ function importByTable(req, res) {
             Number(teacherRow.group_id)
           );
 
-        // 5.1. Kiểm tra tổng số HV của Giáo viên và của Xe trong cùng khóa/ngày không vượt quá định mức (mặc định 5 HV)
+        // 5.1. Kiểm tra tổng số HV của Giáo viên và của Xe trong cùng khóa/ngày:
+        // - Chuẩn: <= 5 HV (quay đầu 6 tuần = 42 ngày)
+        // - Ngoại lệ (hạn chế): tổng trong cùng khóa/ngày từ 6..8 HV (kể cả 1 dòng 8 HV hoặc chia 2 nhóm 4+4=8 HV) -> quay đầu 11 tuần (77 ngày)
+        // - Bỏ qua giới hạn cho bản ghi tạm "Thuê GV TT / Thuê Xe TT"
         const maxQuota = Number(chosenVehicle.max_quota) || 5;
+        const EXTENDED_MAX_QUOTA = 8;
         const excludeId = existingAlloc ? Number(existingAlloc.id) : null;
+        let combinedTeacherTotal = studentCount;
+        let combinedVehicleTotal = studentCount;
 
-        const teacherSameCourseUsed = Number(
-          db
-            .prepare(
-              `SELECT COALESCE(SUM(ca.student_count), 0) AS total
-               FROM course_allocations ca
-               JOIN opening_courses oc ON oc.id = ca.course_id
-               WHERE ca.teacher_id = ?
-                 AND (ca.course_id = ? OR oc.opening_date = ?)
-                 AND (? IS NULL OR ca.id != ?)`
-            )
-            .get(teacherRow.id, course.id, course.opening_date, excludeId, excludeId).total
-        );
-        if (teacherSameCourseUsed + studentCount > maxQuota) {
-          errors.push(
-            `Dòng ${i + 1}: Giáo viên "${teacherRow.full_name}" đã lên ${teacherSameCourseUsed}/${maxQuota} HV trong khóa/ngày ${formatDateVN(course.opening_date)}, thêm ${studentCount} HV sẽ vượt định mức ${maxQuota} HV`
+        if (!isPendingTeacher) {
+          const teacherSameCourseUsed = Number(
+            db
+              .prepare(
+                `SELECT COALESCE(SUM(ca.student_count), 0) AS total
+                 FROM course_allocations ca
+                 JOIN opening_courses oc ON oc.id = ca.course_id
+                 WHERE ca.teacher_id = ?
+                   AND (ca.course_id = ? OR oc.opening_date = ?)
+                   AND (? IS NULL OR ca.id != ?)`
+              )
+              .get(teacherRow.id, course.id, course.opening_date, excludeId, excludeId).total
           );
-          continue;
+          combinedTeacherTotal = teacherSameCourseUsed + studentCount;
+          const allowedMax = Math.max(maxQuota, EXTENDED_MAX_QUOTA);
+          if (combinedTeacherTotal > allowedMax) {
+            errors.push(
+              `Dòng ${i + 1}: Giáo viên "${teacherRow.full_name}" đã lên ${teacherSameCourseUsed}/${maxQuota} HV trong khóa/ngày ${formatDateVN(course.opening_date)}, thêm ${studentCount} HV sẽ vượt giới hạn tối đa ${allowedMax} HV`
+            );
+            continue;
+          }
         }
 
-        const vehicleSameCourseUsed = Number(
-          db
-            .prepare(
-              `SELECT COALESCE(SUM(ca.student_count), 0) AS total
-               FROM course_allocations ca
-               JOIN opening_courses oc ON oc.id = ca.course_id
-               WHERE ca.vehicle_id = ?
-                 AND (ca.course_id = ? OR oc.opening_date = ?)
-                 AND (? IS NULL OR ca.id != ?)`
-            )
-            .get(chosenVehicle.id, course.id, course.opening_date, excludeId, excludeId).total
-        );
-        if (vehicleSameCourseUsed + studentCount > maxQuota) {
-          errors.push(
-            `Dòng ${i + 1}: Xe "${chosenVehicle.license_plate}" đã lên ${vehicleSameCourseUsed}/${maxQuota} HV trong khóa/ngày ${formatDateVN(course.opening_date)}, thêm ${studentCount} HV sẽ vượt định mức ${maxQuota} HV`
+        if (!isPendingVehicle) {
+          const vehicleSameCourseUsed = Number(
+            db
+              .prepare(
+                `SELECT COALESCE(SUM(ca.student_count), 0) AS total
+                 FROM course_allocations ca
+                 JOIN opening_courses oc ON oc.id = ca.course_id
+                 WHERE ca.vehicle_id = ?
+                   AND (ca.course_id = ? OR oc.opening_date = ?)
+                   AND (? IS NULL OR ca.id != ?)`
+              )
+              .get(chosenVehicle.id, course.id, course.opening_date, excludeId, excludeId).total
           );
-          continue;
+          combinedVehicleTotal = vehicleSameCourseUsed + studentCount;
+          const allowedMax = Math.max(maxQuota, EXTENDED_MAX_QUOTA);
+          if (combinedVehicleTotal > allowedMax) {
+            errors.push(
+              `Dòng ${i + 1}: Xe "${chosenVehicle.license_plate}" đã lên ${vehicleSameCourseUsed}/${maxQuota} HV trong khóa/ngày ${formatDateVN(course.opening_date)}, thêm ${studentCount} HV sẽ vượt giới hạn tối đa ${allowedMax} HV`
+            );
+            continue;
+          }
         }
+
+        const isExtended11W =
+          !isPendingTeacher &&
+          !isPendingVehicle &&
+          Math.max(combinedTeacherTotal, combinedVehicleTotal) > maxQuota;
+        const turnaroundDays = isExtended11W ? 77 : 42;
+        if (isExtended11W) extended11WCount += 1;
 
         // 5.2. Kiểm tra định mức lưu lượng 1.000 (TT Chính) / 250 (TT Thuê)
         const capCheck = validateCenterCapacity({
@@ -717,12 +905,13 @@ function importByTable(req, res) {
           db.prepare(
             `UPDATE course_allocations
              SET allocating_group_id = ?, student_count = ?, closing_date = ?,
-                 had_business_household_warning = ?, is_borrowed = ?, borrow_note = ?, notes = ?
+                 turnaround_date = ?, had_business_household_warning = ?, is_borrowed = ?, borrow_note = ?, notes = ?
              WHERE id = ?`
           ).run(
             finalAllocatingGroupId,
             studentCount,
             effectiveClosing,
+            addDays(course.opening_date, turnaroundDays),
             hasHKDWarning,
             isBorrowed,
             borrowNote,
@@ -745,13 +934,24 @@ function importByTable(req, res) {
             studentCount,
             effectiveClosing,
             addDays(course.opening_date, 21),
-            addDays(course.opening_date, 42),
+            addDays(course.opening_date, turnaroundDays),
             hasHKDWarning,
             isBorrowed,
             borrowNote,
             notes
           );
           created += 1;
+        }
+
+        // Nếu tổng ghép cùng khóa/ngày vượt 5 HV (VD 4 + 4 = 8 HV) -> đồng bộ turnaround_date = +11 tuần (77 ngày) cho cả các dòng trước đó cùng khóa/ngày
+        if (isExtended11W) {
+          const newTurnaround11W = addDays(course.opening_date, 77);
+          db.prepare(
+            `UPDATE course_allocations
+             SET turnaround_date = ?
+             WHERE course_id IN (SELECT id FROM opening_courses WHERE opening_date = ?)
+               AND (teacher_id = ? OR vehicle_id = ?)`
+          ).run(newTurnaround11W, course.opening_date, teacherRow.id, chosenVehicle.id);
         }
       }
 
@@ -762,10 +962,20 @@ function importByTable(req, res) {
         success: true,
         message: `[Bảng Bản Ghi Lên Khóa] Nhập thành công: Thêm mới ${created} bản ghi, Cập nhật ${updated} bản ghi${
           borrowedCount > 0 ? ` • Tự động phát hiện ${borrowedCount} lượt mượn GV/Xe` : ''
+        }${
+          pendingUpdateCount > 0
+            ? ` • ${pendingUpdateCount} dòng "Thuê Xe/GV TT" đang chờ cập nhật sau`
+            : ''
+        }${
+          extended11WCount > 0
+            ? ` • ⚠️ ${extended11WCount} dòng lên > 5 HV (quay đầu 11 tuần — hạn chế)`
+            : ''
         }.${
           errors.length ? ` (${errors.length} dòng bỏ qua: ${errors.slice(0, 5).join('; ')})` : ''
         }`,
         borrowed_count: borrowedCount,
+        pending_update_count: pendingUpdateCount,
+        extended_11w_count: extended11WCount,
         errors,
       });
     }
