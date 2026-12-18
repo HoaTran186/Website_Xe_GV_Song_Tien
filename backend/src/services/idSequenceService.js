@@ -81,9 +81,14 @@ async function renumberTableIds(db, tableName, customOrderBy = null) {
   // Dịch chuyển 2 pha qua khoảng tạm disjoint hoàn toàn để tránh đụng UNIQUE PK
   const offset = maxOldId + count + 10000;
 
-  await db.exec('PRAGMA foreign_keys = OFF;');
+  if (!db.isRemote) {
+    await db.exec('PRAGMA foreign_keys = OFF;');
+  }
   try {
     await db.transaction(async (tx) => {
+      // Trên Turso HTTP, PRAGMA foreign_keys = OFF không giữ qua request khác -> dùng defer_foreign_keys = ON ngay trong transaction
+      await tx.exec('PRAGMA defer_foreign_keys = ON;');
+
       // Pha 1: Đưa toàn bộ ID cũ -> newId + offset (vùng hoàn toàn không trùng với oldId)
       for (const [oldId, newId] of idMap.entries()) {
         const tempId = newId + offset;
@@ -106,7 +111,9 @@ async function renumberTableIds(db, tableName, customOrderBy = null) {
       await syncSqliteSequence(tx, tableName, count);
     });
   } finally {
-    await db.exec('PRAGMA foreign_keys = ON;');
+    if (!db.isRemote) {
+      await db.exec('PRAGMA foreign_keys = ON;');
+    }
   }
 
   return idMap;
