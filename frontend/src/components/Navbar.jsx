@@ -109,8 +109,8 @@ export default function Navbar({
       <header
         className={`${
           portal === 'admin'
-            ? 'bg-slate-900 border-b border-slate-800'
-            : 'bg-blue-900'
+            ? 'bg-gradient-to-r from-slate-900 via-slate-900 to-sky-950 border-b-2 border-amber-400/70'
+            : 'bg-gradient-to-r from-sky-800 via-blue-900 to-slate-900 border-b-2 border-amber-400/80'
         } text-white shadow-lg sticky top-0 z-50 transition-colors`}
       >
         {/* ================================================================
@@ -124,11 +124,11 @@ export default function Navbar({
               onClick={() => setMobileMenuOpen((prev) => !prev)}
               className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
             >
-              <div className="bg-white p-0.5 rounded-lg shadow border border-amber-300/40 shrink-0 flex items-center justify-center">
+              <div className="bg-white p-1 rounded-full shadow-md ring-2 ring-amber-400/70 shrink-0 flex items-center justify-center">
                 <img
-                  src="/logo-song-tien.jpg"
+                  src="/images/logo-song-tien.png"
                   alt="Logo Trung Tâm Sông Tiền"
-                  className="w-8 h-8 object-contain rounded-md"
+                  className="w-8 h-8 object-contain"
                 />
               </div>
               <div className="min-w-0 flex-1">
@@ -323,11 +323,11 @@ export default function Navbar({
         <div className="hidden md:block">
           <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="bg-white p-1 rounded-xl shadow-md border border-amber-300/40 shrink-0 flex items-center justify-center">
+              <div className="bg-white p-1 rounded-full shadow-md ring-2 ring-amber-400/70 shrink-0 flex items-center justify-center">
                 <img
-                  src="/logo-song-tien.jpg"
+                  src="/images/logo-song-tien.png"
                   alt="Logo Trung Tâm Sông Tiền"
-                  className="w-10 h-10 object-contain rounded-lg"
+                  className="w-11 h-11 object-contain"
                 />
               </div>
               <div className="min-w-0">

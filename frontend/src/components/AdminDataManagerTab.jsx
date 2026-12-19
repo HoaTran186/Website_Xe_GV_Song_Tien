@@ -991,7 +991,7 @@ export default function AdminDataManagerTab({
         <div className="flex items-start gap-3 sm:gap-3.5">
           <div className="bg-white p-1 rounded-xl shadow shrink-0 flex items-center justify-center">
             <img
-              src="/logo-song-tien.jpg"
+              src="/images/logo-song-tien.png"
               alt="Logo Sông Tiền"
               className="w-10 h-10 sm:w-11 sm:h-11 object-contain rounded-lg"
             />

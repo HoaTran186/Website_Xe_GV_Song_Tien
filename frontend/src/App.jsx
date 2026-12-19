@@ -267,8 +267,25 @@ export default function App() {
         )}
       </main>
 
-      <footer className="bg-white border-t border-slate-200 py-4 text-center text-xs text-slate-500">
-        Hệ Thống Quản Lý Xe, Giáo Viên & Khai Giảng Sông Tiền • Đăng nhập với tư cách: <strong className="text-slate-800">{currentUser.full_name} ({currentUser.role === 'admin' ? 'Quản Trị Viên' : 'Người Dùng'})</strong>
+      <footer className="bg-white border-t border-slate-200 py-4 px-4">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+          <div className="flex items-center gap-2.5">
+            <img
+              src="/images/logo-song-tien.png"
+              alt="Logo Sông Tiền"
+              className="w-7 h-7 object-contain"
+            />
+            <span className="font-semibold text-slate-700">
+              Trung Tâm GDNN Đào Tạo &amp; Sát Hạch Lái Xe Sông Tiền
+            </span>
+          </div>
+          <div>
+            Đăng nhập với tư cách:{' '}
+            <strong className="text-slate-800">
+              {currentUser.full_name} ({currentUser.role === 'admin' ? 'Quản Trị Viên' : 'Người Dùng'})
+            </strong>
+          </div>
+        </div>
       </footer>
     </div>
   );
