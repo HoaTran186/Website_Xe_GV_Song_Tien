@@ -71,6 +71,24 @@ function createLocalWrapper(rawDb) {
     async exec(sql) {
       rawDb.exec(sql);
     },
+    async batch(statements) {
+      rawDb.exec('BEGIN TRANSACTION;');
+      try {
+        for (const stmt of statements) {
+          const sql = typeof stmt === 'string' ? stmt : stmt.sql;
+          const args = typeof stmt === 'string' ? [] : normalizeArgs([stmt.args || []]);
+          rawDb.prepare(sql).run(...args);
+        }
+        rawDb.exec('COMMIT;');
+      } catch (err) {
+        try {
+          rawDb.exec('ROLLBACK;');
+        } catch (_) {
+          // ignore rollback error
+        }
+        throw err;
+      }
+    },
     prepare(sql) {
       return {
         all: (...args) => wrapper.all(sql, ...args),
@@ -127,6 +145,13 @@ function createTursoWrapper(client) {
       },
       async exec(sql) {
         await executor.executeMultiple(sql);
+      },
+      async batch(statements) {
+        const formatted = statements.map((stmt) => {
+          if (typeof stmt === 'string') return { sql: stmt, args: [] };
+          return { sql: stmt.sql, args: normalizeArgs([stmt.args || []]) };
+        });
+        await client.batch(formatted, 'write');
       },
       prepare(sql) {
         return {

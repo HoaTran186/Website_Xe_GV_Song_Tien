@@ -79,37 +79,53 @@ async function renumberTableIds(db, tableName, customOrderBy = null) {
   }
 
   // Dịch chuyển 2 pha qua khoảng tạm disjoint hoàn toàn để tránh đụng UNIQUE PK
+  // Gom toàn bộ câu lệnh vào 1 batch duy nhất (1 HTTP request trên Turso) để tránh timeout / HTTP error
   const offset = maxOldId + count + 10000;
+  const statements = [{ sql: 'PRAGMA defer_foreign_keys = ON', args: [] }];
+
+  // Pha 1: Đưa toàn bộ ID cũ -> newId + offset (chỉ cập nhật những dòng thực sự thay đổi)
+  for (const [oldId, newId] of idMap.entries()) {
+    const tempId = newId + offset;
+    for (const ref of schema.references) {
+      statements.push({
+        sql: `UPDATE ${ref.table} SET ${ref.column} = ? WHERE ${ref.column} = ?`,
+        args: [tempId, oldId],
+      });
+    }
+    statements.push({
+      sql: `UPDATE ${tableName} SET id = ? WHERE id = ?`,
+      args: [tempId, oldId],
+    });
+  }
+
+  // Pha 2: Hạ từ tempId -> newId (1..N)
+  statements.push({
+    sql: `UPDATE ${tableName} SET id = id - ? WHERE id > ?`,
+    args: [offset, offset],
+  });
+  for (const ref of schema.references) {
+    statements.push({
+      sql: `UPDATE ${ref.table} SET ${ref.column} = ${ref.column} - ? WHERE ${ref.column} > ?`,
+      args: [offset, offset],
+    });
+  }
+
+  statements.push({
+    sql: 'DELETE FROM sqlite_sequence WHERE name = ?',
+    args: [tableName],
+  });
+  if (count > 0) {
+    statements.push({
+      sql: 'INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)',
+      args: [tableName, count],
+    });
+  }
 
   if (!db.isRemote) {
     await db.exec('PRAGMA foreign_keys = OFF;');
   }
   try {
-    await db.transaction(async (tx) => {
-      // Trên Turso HTTP, PRAGMA foreign_keys = OFF không giữ qua request khác -> dùng defer_foreign_keys = ON ngay trong transaction
-      await tx.exec('PRAGMA defer_foreign_keys = ON;');
-
-      // Pha 1: Đưa toàn bộ ID cũ -> newId + offset (vùng hoàn toàn không trùng với oldId)
-      for (const [oldId, newId] of idMap.entries()) {
-        const tempId = newId + offset;
-        for (const ref of schema.references) {
-          await tx
-            .prepare(`UPDATE ${ref.table} SET ${ref.column} = ? WHERE ${ref.column} = ?`)
-            .run(tempId, oldId);
-        }
-        await tx.prepare(`UPDATE ${tableName} SET id = ? WHERE id = ?`).run(tempId, oldId);
-      }
-
-      // Pha 2: Hạ từ tempId -> newId (1..N)
-      await tx.prepare(`UPDATE ${tableName} SET id = id - ? WHERE id > ?`).run(offset, offset);
-      for (const ref of schema.references) {
-        await tx
-          .prepare(`UPDATE ${ref.table} SET ${ref.column} = ${ref.column} - ? WHERE ${ref.column} > ?`)
-          .run(offset, offset);
-      }
-
-      await syncSqliteSequence(tx, tableName, count);
-    });
+    await db.batch(statements);
   } finally {
     if (!db.isRemote) {
       await db.exec('PRAGMA foreign_keys = ON;');
