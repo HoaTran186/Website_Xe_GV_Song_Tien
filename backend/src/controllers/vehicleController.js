@@ -232,10 +232,9 @@ async function searchVehiclesByPlate(req, res) {
       .all();
 
     const results = vehicles.map((v) => {
+      // Chỉ lấy đúng lịch sử khai giảng của chính CHIẾC XE này (không gộp nhầm khóa mà GV chủ xe đi dạy trên xe khác)
       const vehicleAllocs = allocations.filter(
-        (a) =>
-          Number(a.vehicle_id) === Number(v.id) ||
-          (v.teacher_id && Number(a.teacher_id) === Number(v.teacher_id))
+        (a) => Number(a.vehicle_id) === Number(v.id)
       );
       const pseudoTeacher = {
         ...v,
