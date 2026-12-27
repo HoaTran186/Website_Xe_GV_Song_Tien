@@ -1,5 +1,6 @@
 const { getDb } = require('../db/database');
 const {
+  SESSION_TTL_HOURS,
   hashPassword,
   verifyPassword,
   verifyDummyPassword,
@@ -19,6 +20,23 @@ const {
   clearFailedLogin,
   clearAllFailedLoginsForUsername,
 } = require('../middleware/rateLimit');
+
+const { SESSION_COOKIE_NAME } = require('../middleware/authMiddleware');
+
+function getSessionCookieOptions(req) {
+  const isHttps =
+    Boolean(req.secure) ||
+    String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https' ||
+    process.env.NODE_ENV === 'production';
+
+  return {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isHttps,
+    path: '/',
+    maxAge: SESSION_TTL_HOURS * 60 * 60 * 1000,
+  };
+}
 
 async function login(req, res) {
   try {
@@ -51,6 +69,7 @@ async function login(req, res) {
 
     clearFailedLogin(req, cleanUsername);
     const token = await createSession(user.id);
+    res.cookie(SESSION_COOKIE_NAME, token, getSessionCookieOptions(req));
 
     res.json({
       token,
@@ -80,6 +99,13 @@ async function logout(req, res) {
     if (req.token) {
       await deleteSession(req.token);
     }
+    const opts = getSessionCookieOptions(req);
+    res.clearCookie(SESSION_COOKIE_NAME, {
+      httpOnly: opts.httpOnly,
+      sameSite: opts.sameSite,
+      secure: opts.secure,
+      path: opts.path,
+    });
     res.json({ message: 'Đăng xuất thành công.' });
   } catch (err) {
     res.status(500).json({ error: err.message });

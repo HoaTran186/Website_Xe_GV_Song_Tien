@@ -1,23 +1,14 @@
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
 
-function getToken() {
-  try {
-    return localStorage.getItem('auth_token');
-  } catch (_) {
-    return null;
-  }
-}
-
 async function request(path, options = {}) {
-  const token = getToken();
   const headers = {
     'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(options.headers || {}),
   };
 
   const response = await fetch(`${API_BASE}${path}`, {
     ...options,
+    credentials: 'include',
     headers,
   });
 

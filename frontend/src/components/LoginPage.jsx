@@ -21,7 +21,9 @@ export default function LoginPage({ onLoginSuccess }) {
     setErrorMsg(null);
     try {
       const data = await api.login({ username: username.trim(), password });
-      localStorage.setItem('auth_token', data.token);
+      try {
+        localStorage.removeItem('auth_token');
+      } catch (_) {}
       if (onLoginSuccess) {
         onLoginSuccess(data.user);
       }

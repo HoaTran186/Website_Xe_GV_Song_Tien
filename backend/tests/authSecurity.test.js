@@ -382,3 +382,40 @@ test('Quy trình Admin cấp lại mật khẩu khi nhân viên quên mật kh�
   });
   assert.equal(allowedData.status, 200);
 });
+
+test('Xác thực bằng HttpOnly Cookie Session Token (Set-Cookie khi login, đọc Cookie khi gọi API, xóa Cookie khi logout)', async () => {
+  const loginRes = await apiFetch('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username: 'boss_st', password: 'BossStrong2026!' }),
+  });
+  assert.equal(loginRes.status, 200);
+
+  const setCookie = loginRes.headers.get('set-cookie') || '';
+  assert.match(setCookie, /st_session=[a-f0-9]{64}/);
+  assert.match(setCookie, /HttpOnly/i);
+  assert.match(setCookie, /SameSite=Lax/i);
+
+  const cookiePair = setCookie.split(';')[0];
+
+  // Gọi /api/auth/me chỉ bằng Cookie (không gửi Authorization header)
+  const meRes = await apiFetch('/api/auth/me', {
+    headers: { Cookie: cookiePair },
+  });
+  assert.equal(meRes.status, 200);
+  assert.equal(meRes.json.user.username, 'boss_st');
+
+  // Đăng xuất bằng Cookie -> xóa phiên trong DB và xóa Cookie
+  const logoutRes = await apiFetch('/api/auth/logout', {
+    method: 'POST',
+    headers: { Cookie: cookiePair },
+  });
+  assert.equal(logoutRes.status, 200);
+  const clearCookie = logoutRes.headers.get('set-cookie') || '';
+  assert.match(clearCookie, /st_session=;/);
+
+  // Dùng lại Cookie cũ sau khi đăng xuất phải bị từ chối (401)
+  const afterLogout = await apiFetch('/api/auth/me', {
+    headers: { Cookie: cookiePair },
+  });
+  assert.equal(afterLogout.status, 401);
+});

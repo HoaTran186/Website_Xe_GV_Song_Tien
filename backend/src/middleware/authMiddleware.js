@@ -1,6 +1,31 @@
 const { getUserByToken } = require('../services/authService');
 
+const SESSION_COOKIE_NAME = 'st_session';
+
+function parseCookies(cookieHeader) {
+  const cookies = {};
+  if (!cookieHeader) return cookies;
+  for (const part of String(cookieHeader).split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        cookies[key] = decodeURIComponent(val);
+      } catch (_) {
+        cookies[key] = val;
+      }
+    }
+  }
+  return cookies;
+}
+
 function extractToken(req) {
+  const cookies = parseCookies(req.headers.cookie);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    return cookies[SESSION_COOKIE_NAME];
+  }
   const authHeader = req.headers.authorization || '';
   if (authHeader.startsWith('Bearer ')) {
     return authHeader.slice(7).trim();
@@ -56,6 +81,8 @@ function requirePasswordReady(req, res, next) {
 }
 
 module.exports = {
+  SESSION_COOKIE_NAME,
+  parseCookies,
   extractToken,
   authenticate,
   requireAuth,

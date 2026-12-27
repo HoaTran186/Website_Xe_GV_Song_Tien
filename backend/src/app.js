@@ -45,7 +45,7 @@ app.use(
     const isExplicitlyAllowed = configuredOrigins.includes(origin);
 
     if (sameOriginAllowed || isLocalDev || isExplicitlyAllowed) {
-      return callback(null, { origin: true });
+      return callback(null, { origin: true, credentials: true });
     }
     return callback(null, { origin: false });
   })

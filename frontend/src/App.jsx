@@ -33,19 +33,16 @@ export default function App() {
   const [selectedCourseId, setSelectedCourseId] = useState(null);
   const [initialLoading, setInitialLoading] = useState(true);
 
-  // Kiểm tra phiên đăng nhập khi mở trang
+  // Kiểm tra phiên đăng nhập qua HttpOnly Cookie khi mở trang
   useEffect(() => {
     const checkAuth = async () => {
-      const token = localStorage.getItem('auth_token');
-      if (!token) {
-        setAuthChecking(false);
-        return;
-      }
+      try {
+        localStorage.removeItem('auth_token');
+      } catch (_) {}
       try {
         const res = await api.getMe();
         setCurrentUser(res.user);
       } catch (err) {
-        localStorage.removeItem('auth_token');
         setCurrentUser(null);
       } finally {
         setAuthChecking(false);
