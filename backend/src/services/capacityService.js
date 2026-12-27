@@ -308,10 +308,11 @@ async function validateCenterCapacity({
   closingDate = '',
   requestedStudents,
   excludeAllocationId = null,
+  preloadedRows = null,
 }) {
   const meta = getCenterMeta(trainingCenter);
   const reqCount = Number(requestedStudents || 0);
-  const rows = await fetchAllocationCapacityRows(db);
+  const rows = preloadedRows || (await fetchAllocationCapacityRows(db));
 
   // Tập các ngày trọng yếu cần kiểm tra: ngày khai giảng của khóa này
   // + tất cả ngày khai giảng của các khóa cùng trung tâm nằm trong khoảng [openingDate, closingDate]

@@ -430,6 +430,32 @@ async function importByTable(req, res) {
            LEFT JOIN vehicles v ON v.teacher_id = t.id`
         )
         .all();
+      // Tải trước toàn bộ xe & bản ghi lên khóa 1 lần duy nhất (tránh hàng trăm query nối tiếp lên Turso gây timeout / Failed to fetch)
+      const allVehiclesList = await db
+        .prepare(
+          `SELECT v.*, COALESCE(v.group_id, t.group_id) AS effective_group_id,
+                  tg.name AS vehicle_group_name, t.full_name AS owner_teacher_name
+           FROM vehicles v
+           LEFT JOIN teachers t ON t.id = v.teacher_id
+           LEFT JOIN teacher_groups tg ON tg.id = COALESCE(v.group_id, t.group_id)`
+        )
+        .all();
+      const vehicleByNormPlate = new Map(
+        allVehiclesList.map((v) => [v.normalized_plate, v])
+      );
+      const vehicleById = new Map(allVehiclesList.map((v) => [Number(v.id), v]));
+
+      const allAllocationsList = await db
+        .prepare(
+          `SELECT ca.*, oc.course_name, oc.opening_date,
+                  COALESCE(NULLIF(ca.closing_date, ''), oc.closing_date, '') AS effective_closing_date,
+                  COALESCE(NULLIF(oc.training_center, ''), 'MAIN') AS training_center
+           FROM course_allocations ca
+           JOIN opening_courses oc ON oc.id = ca.course_id`
+        )
+        .all();
+      let nextTempAllocId = -1;
+      const batchWriteStatements = [];
       let borrowedCount = 0;
       let pendingUpdateCount = 0;
       let extended11WCount = 0;
@@ -501,16 +527,7 @@ async function importByTable(req, res) {
 
       const ensurePlaceholderVehicle = async () => {
         const normPlaceholderPlate = 'THUEXETTCHOCAPNHAT';
-        let found = await db
-          .prepare(
-            `SELECT v.*, COALESCE(v.group_id, t.group_id) AS effective_group_id,
-                    tg.name AS vehicle_group_name, t.full_name AS owner_teacher_name
-             FROM vehicles v
-             LEFT JOIN teachers t ON t.id = v.teacher_id
-             LEFT JOIN teacher_groups tg ON tg.id = COALESCE(v.group_id, t.group_id)
-             WHERE v.normalized_plate = ?`
-          )
-          .get(normPlaceholderPlate);
+        let found = vehicleByNormPlate.get(normPlaceholderPlate) || null;
         if (!found) {
           const ttGroup = await ensureCenterGroup();
           const vInfo = await db
@@ -529,6 +546,9 @@ async function importByTable(req, res) {
                WHERE v.id = ?`
             )
             .get(vInfo.lastInsertRowid);
+          allVehiclesList.push(found);
+          vehicleByNormPlate.set(normPlaceholderPlate, found);
+          vehicleById.set(Number(found.id), found);
         }
         return found;
       };
@@ -633,16 +653,7 @@ async function importByTable(req, res) {
         let chosenVehicle = null;
         if (plate) {
           const normP = normalizePlate(plate);
-          chosenVehicle = await db
-            .prepare(
-              `SELECT v.*, COALESCE(v.group_id, t.group_id) AS effective_group_id,
-                      tg.name AS vehicle_group_name, t.full_name AS owner_teacher_name
-               FROM vehicles v
-               LEFT JOIN teachers t ON t.id = v.teacher_id
-               LEFT JOIN teacher_groups tg ON tg.id = COALESCE(v.group_id, t.group_id)
-               WHERE v.normalized_plate = ?`
-            )
-            .get(normP);
+          chosenVehicle = vehicleByNormPlate.get(normP) || null;
         }
 
         let teacherRow = null;
@@ -677,16 +688,7 @@ async function importByTable(req, res) {
 
         // Fallback CHỈ KHI để trống Biển số xe -> lấy xe mặc định của GV
         if (!chosenVehicle && !plate && teacherRow && teacherRow.default_vehicle_id) {
-          chosenVehicle = await db
-            .prepare(
-              `SELECT v.*, COALESCE(v.group_id, t.group_id) AS effective_group_id,
-                      tg.name AS vehicle_group_name, t.full_name AS owner_teacher_name
-               FROM vehicles v
-               LEFT JOIN teachers t ON t.id = v.teacher_id
-               LEFT JOIN teacher_groups tg ON tg.id = COALESCE(v.group_id, t.group_id)
-               WHERE v.id = ?`
-            )
-            .get(teacherRow.default_vehicle_id);
+          chosenVehicle = vehicleById.get(Number(teacherRow.default_vehicle_id)) || null;
         }
 
         // Hỗ trợ trường hợp ghi tạm "thuê xe TT" / "Thuê gv TT" để lưu vào khóa & nhắc cập nhật sau
@@ -758,29 +760,19 @@ async function importByTable(req, res) {
 
         const effectiveClosing = rowClosingDate || course.closing_date || '';
 
-        // 5. Tìm bản ghi trùng khớp theo CẢ (Khóa + Nhóm lên khóa + Giáo viên + Xe)
-        // để cho phép nhiều nhóm cùng mượn ghép 1 GV & 1 Xe trong cùng một khóa (VD: TT 3 HV + MTQDL 2 HV = 5 HV) mà KHÔNG ghi đè lên nhau!
-        const existingAlloc = await db
-          .prepare(
-            `SELECT * FROM course_allocations
-             WHERE course_id = ?
-               AND teacher_id = ?
-               AND vehicle_id = ?
-               AND (allocating_group_id = ? OR (allocating_group_id IS NULL AND ? = ?))`
-          )
-          .get(
-            course.id,
-            teacherRow.id,
-            chosenVehicle.id,
-            finalAllocatingGroupId,
-            finalAllocatingGroupId,
-            Number(teacherRow.group_id)
-          );
+        // 5. Tìm bản ghi trùng khớp theo CẢ (Khóa + Nhóm lên khóa + Giáo viên + Xe) trong bộ nhớ (0ms)
+        const existingAlloc =
+          allAllocationsList.find(
+            (a) =>
+              Number(a.course_id) === Number(course.id) &&
+              Number(a.teacher_id) === Number(teacherRow.id) &&
+              Number(a.vehicle_id) === Number(chosenVehicle.id) &&
+              (Number(a.allocating_group_id) === Number(finalAllocatingGroupId) ||
+                (a.allocating_group_id == null &&
+                  Number(finalAllocatingGroupId) === Number(teacherRow.group_id)))
+          ) || null;
 
-        // 5.1. Kiểm tra tổng số HV của Giáo viên và của Xe trong cùng khóa/ngày:
-        // - Hạng C: định mức chuẩn 8 HV, quay đầu ngay sau ngày bế giảng khóa (không cần 6 tuần / 11 tuần)
-        // - Hạng B1/B2/C1: chuẩn <= 5 HV (quay đầu 6 tuần = 42 ngày); ngoại lệ 6..8 HV (quay đầu 11 tuần = 77 ngày)
-        // - Bỏ qua giới hạn cho bản ghi tạm "Thuê GV TT / Thuê Xe TT"
+        // 5.1. Kiểm tra tổng số HV của Giáo viên và của Xe trong cùng khóa/ngày (tính trực tiếp trong bộ nhớ)
         const isClassC = normalizeVehicleClass(chosenVehicle.vehicle_class) === 'C';
         const maxQuota = isClassC
           ? Math.max(Number(chosenVehicle.max_quota) || 8, 8)
@@ -791,17 +783,14 @@ async function importByTable(req, res) {
         let combinedVehicleTotal = studentCount;
 
         if (!isPendingTeacher) {
-          const teacherSameCourseRow = await db
-            .prepare(
-              `SELECT COALESCE(SUM(ca.student_count), 0) AS total
-               FROM course_allocations ca
-               JOIN opening_courses oc ON oc.id = ca.course_id
-               WHERE ca.teacher_id = ?
-                 AND (ca.course_id = ? OR oc.opening_date = ?)
-                 AND (? IS NULL OR ca.id != ?)`
+          const teacherSameCourseUsed = allAllocationsList
+            .filter(
+              (a) =>
+                Number(a.teacher_id) === Number(teacherRow.id) &&
+                (Number(a.course_id) === Number(course.id) || a.opening_date === course.opening_date) &&
+                (excludeId === null || Number(a.id) !== excludeId)
             )
-            .get(teacherRow.id, course.id, course.opening_date, excludeId, excludeId);
-          const teacherSameCourseUsed = Number(teacherSameCourseRow?.total || 0);
+            .reduce((sum, a) => sum + Number(a.student_count || 0), 0);
           combinedTeacherTotal = teacherSameCourseUsed + studentCount;
           const allowedMax = Math.max(maxQuota, EXTENDED_MAX_QUOTA);
           if (combinedTeacherTotal > allowedMax) {
@@ -813,17 +802,14 @@ async function importByTable(req, res) {
         }
 
         if (!isPendingVehicle) {
-          const vehicleSameCourseRow = await db
-            .prepare(
-              `SELECT COALESCE(SUM(ca.student_count), 0) AS total
-               FROM course_allocations ca
-               JOIN opening_courses oc ON oc.id = ca.course_id
-               WHERE ca.vehicle_id = ?
-                 AND (ca.course_id = ? OR oc.opening_date = ?)
-                 AND (? IS NULL OR ca.id != ?)`
+          const vehicleSameCourseUsed = allAllocationsList
+            .filter(
+              (a) =>
+                Number(a.vehicle_id) === Number(chosenVehicle.id) &&
+                (Number(a.course_id) === Number(course.id) || a.opening_date === course.opening_date) &&
+                (excludeId === null || Number(a.id) !== excludeId)
             )
-            .get(chosenVehicle.id, course.id, course.opening_date, excludeId, excludeId);
-          const vehicleSameCourseUsed = Number(vehicleSameCourseRow?.total || 0);
+            .reduce((sum, a) => sum + Number(a.student_count || 0), 0);
           combinedVehicleTotal = vehicleSameCourseUsed + studentCount;
           const allowedMax = Math.max(maxQuota, EXTENDED_MAX_QUOTA);
           if (combinedVehicleTotal > allowedMax) {
@@ -844,7 +830,7 @@ async function importByTable(req, res) {
           : addDays(course.opening_date, isExtended11W ? 77 : 42);
         if (isExtended11W) extended11WCount += 1;
 
-        // 5.2. Kiểm tra định mức lưu lượng 1.000 (TT Chính) / 250 (TT Thuê)
+        // 5.2. Kiểm tra định mức lưu lượng 1.000 (TT Chính) / 250 (TT Thuê) bằng dữ liệu đã nạp sẵn
         const capCheck = await validateCenterCapacity({
           db,
           trainingCenter: course.training_center || 'MAIN',
@@ -852,6 +838,15 @@ async function importByTable(req, res) {
           closingDate: effectiveClosing,
           requestedStudents: studentCount,
           excludeAllocationId: excludeId,
+          preloadedRows: allAllocationsList.map((a) => ({
+            allocation_id: a.id,
+            course_id: a.course_id,
+            student_count: a.student_count,
+            course_name: a.course_name,
+            opening_date: a.opening_date,
+            effective_closing_date: a.effective_closing_date || a.closing_date || '',
+            training_center: a.training_center || 'MAIN',
+          })),
         });
         if (!capCheck.valid) {
           errors.push(`Dòng ${i + 1}: ${capCheck.error}`);
@@ -861,58 +856,85 @@ async function importByTable(req, res) {
         const hasHKDWarning =
           !teacherRow.has_business_household || !allocatingGroupHasHKD ? 1 : 0;
 
-        if (existingAlloc) {
-          await db.prepare(
-            `UPDATE course_allocations
-             SET allocating_group_id = ?, student_count = ?, closing_date = ?,
-                 turnaround_date = ?, had_business_household_warning = ?, is_borrowed = ?, borrow_note = ?, notes = ?
-             WHERE id = ?`
-          ).run(
-            finalAllocatingGroupId,
-            studentCount,
-            effectiveClosing,
-            computedTurnaroundDate,
-            hasHKDWarning,
-            isBorrowed,
-            borrowNote,
-            notes || existingAlloc.notes,
-            existingAlloc.id
-          );
+        if (existingAlloc && existingAlloc.id > 0) {
+          batchWriteStatements.push({
+            sql: `UPDATE course_allocations
+                  SET allocating_group_id = ?, student_count = ?, closing_date = ?,
+                      turnaround_date = ?, had_business_household_warning = ?, is_borrowed = ?, borrow_note = ?, notes = ?
+                  WHERE id = ?`,
+            args: [
+              finalAllocatingGroupId,
+              studentCount,
+              effectiveClosing,
+              computedTurnaroundDate,
+              hasHKDWarning,
+              isBorrowed,
+              borrowNote,
+              notes || existingAlloc.notes,
+              existingAlloc.id,
+            ],
+          });
+          existingAlloc.allocating_group_id = finalAllocatingGroupId;
+          existingAlloc.student_count = studentCount;
+          existingAlloc.closing_date = effectiveClosing;
+          existingAlloc.effective_closing_date = effectiveClosing;
+          existingAlloc.turnaround_date = computedTurnaroundDate;
           updated += 1;
         } else {
-          await db.prepare(
-            `INSERT INTO course_allocations (
-               course_id, allocating_group_id, teacher_id, vehicle_id, student_count,
-               closing_date, next_eligible_date, turnaround_date, had_business_household_warning,
-               is_borrowed, borrow_note, notes
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).run(
-            course.id,
-            finalAllocatingGroupId,
-            teacherRow.id,
-            chosenVehicle.id,
-            studentCount,
-            effectiveClosing,
-            addDays(course.opening_date, 21),
-            computedTurnaroundDate,
-            hasHKDWarning,
-            isBorrowed,
-            borrowNote,
-            notes
-          );
+          batchWriteStatements.push({
+            sql: `INSERT INTO course_allocations (
+                    course_id, allocating_group_id, teacher_id, vehicle_id, student_count,
+                    closing_date, next_eligible_date, turnaround_date, had_business_household_warning,
+                    is_borrowed, borrow_note, notes
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            args: [
+              course.id,
+              finalAllocatingGroupId,
+              teacherRow.id,
+              chosenVehicle.id,
+              studentCount,
+              effectiveClosing,
+              addDays(course.opening_date, 21),
+              computedTurnaroundDate,
+              hasHKDWarning,
+              isBorrowed,
+              borrowNote,
+              notes,
+            ],
+          });
+          allAllocationsList.push({
+            id: nextTempAllocId--,
+            course_id: course.id,
+            course_name: course.course_name,
+            opening_date: course.opening_date,
+            training_center: course.training_center || 'MAIN',
+            allocating_group_id: finalAllocatingGroupId,
+            teacher_id: teacherRow.id,
+            vehicle_id: chosenVehicle.id,
+            student_count: studentCount,
+            closing_date: effectiveClosing,
+            effective_closing_date: effectiveClosing,
+            turnaround_date: computedTurnaroundDate,
+            notes,
+          });
           created += 1;
         }
 
         // Nếu tổng ghép cùng khóa/ngày vượt 5 HV (VD 4 + 4 = 8 HV) -> đồng bộ turnaround_date = +11 tuần (77 ngày) cho cả các dòng trước đó cùng khóa/ngày
         if (isExtended11W) {
           const newTurnaround11W = addDays(course.opening_date, 77);
-          await db.prepare(
-            `UPDATE course_allocations
-             SET turnaround_date = ?
-             WHERE course_id IN (SELECT id FROM opening_courses WHERE opening_date = ?)
-               AND (teacher_id = ? OR vehicle_id = ?)`
-          ).run(newTurnaround11W, course.opening_date, teacherRow.id, chosenVehicle.id);
+          batchWriteStatements.push({
+            sql: `UPDATE course_allocations
+                  SET turnaround_date = ?
+                  WHERE course_id IN (SELECT id FROM opening_courses WHERE opening_date = ?)
+                    AND (teacher_id = ? OR vehicle_id = ?)`,
+            args: [newTurnaround11W, course.opening_date, teacherRow.id, chosenVehicle.id],
+          });
         }
+      }
+
+      if (batchWriteStatements.length > 0) {
+        await db.batch(batchWriteStatements);
       }
 
       await renumberCourses(db);
