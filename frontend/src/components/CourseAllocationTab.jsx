@@ -91,10 +91,22 @@ export default function CourseAllocationTab({
       setVehiclesWithQuota(vList);
       setCapacityOnDate(capReport);
 
-      if (!allocatingGroupId && gList.length > 0) {
-        const firstGroupWithTeacher =
-          gList.find((g) => g.teacher_count > 0 || g.spare_vehicle_count > 0) || gList[0];
-        setAllocatingGroupId(String(firstGroupWithTeacher.id));
+      if (gList.length > 0) {
+        const isClassC = detectCourseClass(activeCourse?.course_name) === 'C';
+        const ttGroup = gList.find((g) => {
+          const n = String(g.name || '')
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9]/g, '');
+          return n === 'TT';
+        });
+        if (isClassC && ttGroup) {
+          setAllocatingGroupId(String(ttGroup.id));
+        } else if (!allocatingGroupId) {
+          const firstGroupWithTeacher =
+            gList.find((g) => g.teacher_count > 0 || g.spare_vehicle_count > 0) || gList[0];
+          setAllocatingGroupId(String(firstGroupWithTeacher.id));
+        }
       }
     } catch (err) {
       console.error(err);

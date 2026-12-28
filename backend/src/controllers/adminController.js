@@ -1,6 +1,11 @@
 const { getDb, normalizePlate } = require('../db/database');
 const { runSeed } = require('../db/seed');
-const { addDays, formatDateVN, normalizeVehicleClass } = require('../services/quotaService');
+const {
+  addDays,
+  formatDateVN,
+  normalizeVehicleClass,
+  detectCourseClass,
+} = require('../services/quotaService');
 const { normalizeTrainingCenter, validateCenterCapacity } = require('../services/capacityService');
 const { renumberCourses, renumberTableIds } = require('../services/idSequenceService');
 
@@ -633,6 +638,7 @@ async function importByTable(req, res) {
         }
 
         // 2. Xác định Nhóm giáo viên đứng tên lên khóa (cột "Nhóm giáo viên") trước để ưu tiên khi trùng tên GV
+        // Với khóa nâng hạng C (NBCK..., NC1CK..., CK...) nếu file để trống Nhóm GV -> mặc định nhóm TT
         let allocatingGroup = null;
         if (groupName) {
           const normGrp = normalizeLoose(groupName);
@@ -647,6 +653,8 @@ async function importByTable(req, res) {
             errors.push(`Dòng ${i + 1}: Không tìm thấy Nhóm giáo viên "${groupName}"`);
             continue;
           }
+        } else if (detectCourseClass(course.course_name) === 'C') {
+          allocatingGroup = await ensureCenterGroup();
         }
 
         // 3. Tìm ĐỘC LẬP Xe (theo Biển số xe) và Giáo viên (theo Tên GV, chuẩn Unicode tiếng Việt)
