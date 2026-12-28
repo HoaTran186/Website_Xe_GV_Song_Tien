@@ -52,6 +52,7 @@ export function normalizeVehicleClass(rawClass) {
 
 /**
  * Nhận diện Hạng của Khóa khai giảng dựa vào tên khóa:
+ * - CK260... / NBCK26077 (nâng hạng B-C) / NC1CK26073 (nâng hạng C1-C) -> C
  * - B.01K260... -> B1
  * - BK260...    -> B2
  * - C1K260...   -> C1
@@ -59,6 +60,16 @@ export function normalizeVehicleClass(rawClass) {
 export function detectCourseClass(courseName) {
   if (!courseName) return '';
   const s = String(courseName).trim().toUpperCase().replace(/\s+/g, '');
+  // Ưu tiên nhận diện khóa Hạng C & Nâng hạng lên C (VD: CK260..., NBCK26077, NC1CK26073)
+  if (
+    s.startsWith('CK') ||
+    /^N(B|B1|B2|C1)CK/.test(s) ||
+    s.startsWith('NBC') ||
+    s.startsWith('NC1C') ||
+    s.startsWith('NCK')
+  ) {
+    return 'C';
+  }
   if (
     s.startsWith('B.01') ||
     s.startsWith('B01') ||
@@ -84,9 +95,6 @@ export function detectCourseClass(courseName) {
     s.includes('BK2')
   ) {
     return 'B2';
-  }
-  if (s.startsWith('CK')) {
-    return 'C';
   }
   return '';
 }

@@ -50,14 +50,24 @@ function normalizeVehicleClass(rawClass) {
 
 /**
  * Tự động nhận diện Hạng của Khóa khai giảng từ tên khóa:
+ * - CK260... / NBCK260... (nâng hạng B->C) / NC1CK260... (nâng hạng C1->C) -> Hạng C
  * - B.01K260... / B01... / B1... -> Hạng B1
  * - BK260... / B2...             -> Hạng B2
  * - C1K260... / C.01... / C1...  -> Hạng C1
- * - CK260...                     -> Hạng C
  */
 function detectCourseClass(courseName) {
   if (!courseName) return '';
   const s = String(courseName).trim().toUpperCase().replace(/\s+/g, '');
+  // Ưu tiên nhận diện khóa Hạng C & Nâng hạng lên C (VD: CK260..., NBCK26077, NC1CK26073)
+  if (
+    s.startsWith('CK') ||
+    /^N(B|B1|B2|C1)CK/.test(s) ||
+    s.startsWith('NBC') ||
+    s.startsWith('NC1C') ||
+    s.startsWith('NCK')
+  ) {
+    return 'C';
+  }
   if (s.startsWith('B.01') || s.startsWith('B01') || s.startsWith('B1') || s.includes('B.01K') || s.includes('B1K')) {
     return 'B1';
   }
@@ -66,9 +76,6 @@ function detectCourseClass(courseName) {
   }
   if (s.startsWith('BK') || s.startsWith('B2') || s.startsWith('B.02') || s.includes('B2K') || s.includes('BK2')) {
     return 'B2';
-  }
-  if (s.startsWith('CK')) {
-    return 'C';
   }
   return '';
 }
