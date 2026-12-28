@@ -136,14 +136,20 @@ function calculateTeacherQuotaStatus(teacher, allocations, referenceDateStr) {
     .sort((a, b) => a.opening_date.localeCompare(b.opening_date));
 
   // Tất cả các đợt lên khóa còn hiệu lực:
-  // - Hạng C: khóa đang diễn ra (chưa qua ngày bế giảng: openIso <= refDate <= closing_date). Qua ngày bế giảng là được lên khóa mới ngay!
+  // - Hạng C: các khóa Hạng C tính theo ngày bế giảng (openIso <= refDate <= closing_date);
+  //   nếu GV từng dạy khóa hạng khác (B1/B2/C1) thì vẫn tính theo chu kỳ 6 tuần của khóa đó, không kéo dài tới ngày bế giảng!
   // - Hạng khác: nằm trong chu kỳ 6 tuần (< 42 ngày) hoặc 11 tuần (< 77 ngày)
   const activeAllocations = isClassC
-    ? normalizedAllocs.filter((a) =>
-        a.closing_date
-          ? refDate >= a.opening_date && refDate <= a.closing_date
-          : a.abs_diff_days < 42
-      )
+    ? normalizedAllocs.filter((a) => {
+        const allocCourseClass = detectCourseClass(a.course_name);
+        const isAllocClassC = !allocCourseClass || allocCourseClass === 'C';
+        if (isAllocClassC) {
+          return a.closing_date
+            ? refDate >= a.opening_date && refDate <= a.closing_date
+            : a.abs_diff_days < 42;
+        }
+        return a.abs_diff_days < a.cycle_days;
+      })
     : normalizedAllocs.filter((a) => a.abs_diff_days < a.cycle_days);
   const hasExtended11W = !isClassC && activeAllocations.some((a) => a.is_extended_11w);
 
@@ -212,9 +218,9 @@ function calculateTeacherQuotaStatus(teacher, allocations, referenceDateStr) {
         statusCode = 'READY_SAME_COURSE_SHARE';
         statusMessage = `Xe Hạng C đã lên ${usedQuota}/${maxQuota} HV trong ngày ${formatDateVN(refDate)}. Còn có thể lên thêm tối đa ${remainingQuota} HV trong cùng khóa này.`;
       } else {
-        canEnroll = false;
-        statusCode = 'FULL_WAIT_CLOSING';
-        statusMessage = `Xe Hạng C đang trong khóa chưa bế giảng (đã lên ${usedQuota}/${maxQuota} HV, bế giảng ngày ${formatDateVN(latestTurnaroundDate)}). Sau ngày bế giảng sẽ được lên khóa mới tối đa ${maxQuota} HV.`;
+        canEnroll = true;
+        statusCode = 'READY_REMAINING';
+        statusMessage = `Xe Hạng C đã lên ${usedQuota}/${maxQuota} HV. Còn có thể lên tiếp tối đa ${remainingQuota} HV (đủ ${maxQuota} HV sẽ chờ qua ngày bế giảng ${formatDateVN(latestTurnaroundDate)}).`;
       }
     } else if (remainingQuota === 0 || hasExtended11W || distinctOtherDates.length >= 2) {
       canEnroll = false;
