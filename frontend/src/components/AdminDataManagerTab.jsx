@@ -2428,7 +2428,30 @@ export default function AdminDataManagerTab({
                 <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">Khóa Khai Giảng *</label>
                 <SearchableSelect
                   value={allocForm.course_id || courses[0]?.id || ''}
-                  onChange={(val) => setAllocForm({ ...allocForm, course_id: val })}
+                  onChange={(val) => {
+                    const chosenCourse = courses.find((c) => String(c.id) === String(val));
+                    const isClassC = detectCourseClass(chosenCourse?.course_name) === 'C';
+                    const ttGroup = groups.find((g) => {
+                      const n = String(g.name || '')
+                        .trim()
+                        .toUpperCase()
+                        .replace(/[^A-Z0-9]/g, '');
+                      return n === 'TT';
+                    });
+                    const firstClassCVehicle = isClassC
+                      ? allVehiclesList.find((v) => normalizeVehicleClass(v.vehicle_class) === 'C')
+                      : null;
+                    setAllocForm((prev) => ({
+                      ...prev,
+                      course_id: val,
+                      allocating_group_id:
+                        isClassC && ttGroup ? String(ttGroup.id) : prev.allocating_group_id,
+                      vehicle_id:
+                        isClassC && firstClassCVehicle
+                          ? String(firstClassCVehicle.id)
+                          : prev.vehicle_id,
+                    }));
+                  }}
                   options={courses.map((c) => ({
                     value: String(c.id),
                     label: `${formatDateVN(c.opening_date)} — ${c.course_name}`,
